@@ -1,0 +1,1051 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsh-mnemon 记忆插件</title>
+<style>
+:root {
+  --bg: #fbfaf8; --fg: #1f2328; --muted: #5b636e; --border: #d9dde3;
+  --card: #ffffff; --accent: #2f6fd1; --code-bg: #f1f3f5; --quote: #eef4fd;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15171a; --fg: #e6e8eb; --muted: #9aa3ad; --border: #30353c;
+    --card: #1c1f23; --accent: #7aa9f0; --code-bg: #23272d; --quote: #1b2533;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15171a; --fg: #e6e8eb; --muted: #9aa3ad; --border: #30353c;
+  --card: #1c1f23; --accent: #7aa9f0; --code-bg: #23272d; --quote: #1b2533;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 28px; margin: 0 0 12px; }
+h2 { font-size: 21px; margin: 44px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+h4 { font-size: 15px; margin: 22px 0 6px; }
+a { color: var(--accent); }
+code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre:not(.mermaid) { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+pre code { background: none; padding: 0; }
+blockquote { margin: 12px 0; padding: 8px 14px; background: var(--quote); border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; color: var(--fg); }
+blockquote p { margin: 4px 0; }
+.table-wrap { overflow-x: auto; margin: 10px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--card); }
+th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+.toc { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 18px; margin: 16px 0 8px; }
+.toc ol { margin: 6px 0 0; padding-left: 22px; columns: 2; column-gap: 32px; }
+@media (max-width: 640px) { .toc ol { columns: 1; } }
+.diagram { margin: 18px 0 24px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; }
+.diagram pre.mermaid { margin: 0; text-align: center; min-width: 640px; }
+.diagram figcaption { color: var(--muted); font-size: 13px; text-align: center; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+<h1>dsh-mnemon 记忆插件调研笔记</h1>
+<nav class="toc"><strong>目录</strong><ol><li><a href="#s1">1. 一句话概括</a></li><li><a href="#s2">2. 怎么嵌入 DSH 主流程</a></li><li><a href="#s3">3. 写入路由：写哪层、调哪个 tool</a></li><li><a href="#s4">4. 时序逻辑要点</a></li><li><a href="#s5">5. Idle Review</a></li><li><a href="#s6">6. Project Documents 的实现</a></li><li><a href="#s7">7. Task 模型配置（idle review 用哪个模型）</a></li><li><a href="#s8">8. Mnemon CLI 与 Mnemon Native</a></li><li><a href="#s9">9. 配置速查</a></li><li><a href="#s10">10. 坑和文档与代码的差异</a></li><li><a href="#s11">11. Harness 引入 dsh-mnemon 工作步骤</a></li></ol></nav>
+<blockquote>
+<p>基于源码整理：dsh-mnemon <code>0.5.58</code>（commit <code>4f2739f</code>，2026-12-01）、mnemon CLI（commit <code>d739477</code>，2026-11-23）、DeepSeek Harness <code>0.2.2-rc.5</code>。
+结论都附有源码位置；标注&quot;推断&quot;的部分，源码没有直接写明。</p>
+</blockquote>
+<h2 id="s1">1. 一句话概括</h2>
+<p>dsh-mnemon 是 DSH 的记忆插件。它通过 DSH agent-loop 的几个钩子嵌入每一轮对话，把记忆分成三层：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>层</th>
+<th>是什么</th>
+<th>进模型的方式</th>
+<th>存储</th>
+<th>需要 Mnemon CLI</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Runtime memory</strong></td>
+<td>很小的常驻记忆：<code>USER.md</code>（身份、偏好，4 KiB）和 <code>MEMORY.md</code>（规则、决策，10 KiB）</td>
+<td><strong>每轮注入</strong>（Wake 快照）</td>
+<td><code>runtime/memories.json</code>，本地文件</td>
+<td>否</td>
+</tr>
+<tr>
+<td><strong>Project Documents</strong></td>
+<td>完整的项目 Markdown 文档（单篇 ≤ 2 MiB，active 合计 ≤ 10 MiB）</td>
+<td>模型<strong>按需搜索</strong>（每轮最多 1 次）</td>
+<td><code>documents/index.json</code> + <code>documents/{active,archived}/*.md</code></td>
+<td>否</td>
+</tr>
+<tr>
+<td><strong>Memory Spaces</strong></td>
+<td>长期记忆库：事实、决策、实体，以及它们之间的关系图</td>
+<td>模型<strong>按需 recall</strong>（每轮最多 2 次）</td>
+<td>由 Provider 决定：Native 用 <code>mnemon.db</code>（SQLite），也可以接 OpenViking、Mem0、Hindsight 等 8 种第三方</td>
+<td>只有 Native 需要</td>
+</tr>
+</tbody></table></div>
+<h2 id="s2">2. 怎么嵌入 DSH 主流程</h2>
+<p>DSH agent-loop 一轮对话的事件顺序（<code>packages/core/agent-loop/src/agent.ts</code>），以及 Mnemon 在每个钩子上做的事（<code>src/host/lifecycle.ts</code>）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>DSH 事件 / 钩子</th>
+<th>时机</th>
+<th>Mnemon 做什么</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>agent/created</code></td>
+<td>会话（Agent）创建</td>
+<td><code>MnemonLifecycle.install</code>：根 agent 创建 lifecycle 和 <code>AgentMemoryTurn</code>；子 agent 继承父 agent 已 pin 的 View；Mnemon 自己启动的 task/review agent 跳过（<code>lifecycle.ts:1426-1514</code>）</td>
+</tr>
+<tr>
+<td><code>turn/start</code></td>
+<td>用户消息进来</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>system-prompt/assemble</code></td>
+<td>组装 system prompt</td>
+<td>取消待执行的 idle review → pin 本轮 View → 加入三个 system 段：<code>mnemon:snapshot-history</code>(148)、<code>mnemon:strategy</code>(149，Runtime 写入协议)、<code>mnemon:routing</code>(150，路由引导)（<code>lifecycle.ts:458-467</code>、<code>guidance.ts:17-26</code>）</td>
+</tr>
+<tr>
+<td><code>agent/pre-step</code></td>
+<td>每次请求模型之前</td>
+<td>第 1 步时：再次取消 review，把 <strong>Runtime Wake 快照</strong>（USER.md + MEMORY.md）作为 user 消息追加；必要时加一条 <code>[MNEMON]</code> 提醒；记录用户文本，后面 review 准入要用（<code>lifecycle.ts:378-456</code>）</td>
+</tr>
+<tr>
+<td><code>agent/request</code></td>
+<td>发请求</td>
+<td>预检 review 结果工具能否通过权限守卫，超时 5 s（<code>lifecycle.ts:486-512</code>）</td>
+</tr>
+<tr>
+<td>模型 ↔ 工具循环</td>
+<td>—</td>
+<td>模型调用 <code>mnemon_*</code> 工具（见第 3 节）</td>
+</tr>
+<tr>
+<td><code>agent/turn-stopping</code></td>
+<td>本轮即将结束</td>
+<td><code>finishTurn</code>：计算活跃度分数并检查准入，通过后设置 idle review 定时器（<code>lifecycle.ts:473-484</code>）</td>
+</tr>
+<tr>
+<td><code>turn/end</code></td>
+<td>本轮结束</td>
+<td>定时器到点时，要求 agent 处于 idle 且本轮已经 <code>turn/end</code></td>
+</tr>
+<tr>
+<td>dispose</td>
+<td>会话结束</td>
+<td>取消定时器和正在运行的 review，释放 View（<code>lifecycle.ts:304-316</code>）</td>
+</tr>
+</tbody></table></div>
+<figure class="diagram"><pre class="mermaid">sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant L as DSH agent-loop
+    participant MN as Mnemon Lifecycle<br/>(Host 插件)
+    participant M as 主 Agent 模型
+    participant H as Host 存储<br/>Runtime / Documents
+    participant W as 写入 Worker<br/>(子 Agent)
+    participant S as Memory Spaces<br/>Native mnemon.db / 第三方
+    participant R as Idle Review<br/>(隔离 task Agent)
+
+    Note over L,MN: 会话创建：agent/created → install<br/>根 agent 建 lifecycle；子 agent 继承父 View
+    U-&gt;&gt;L: 用户消息（turn/start）
+    L-&gt;&gt;MN: system-prompt/assemble
+    MN-&gt;&gt;MN: 取消待执行的 review · pin 本轮 View
+    MN--&gt;&gt;L: + mnemon:snapshot-history / strategy / routing 三个 system 段
+    L-&gt;&gt;MN: agent/pre-step（step 1）
+    MN-&gt;&gt;H: 读 USER.md + MEMORY.md
+    MN--&gt;&gt;L: 追加 Runtime Wake 快照（+ 可选 [MNEMON] 提醒）
+    L-&gt;&gt;MN: agent/request
+    MN--&gt;&gt;L: 预检 review 工具权限（≤ 5 s）
+    L-&gt;&gt;M: LLM 请求
+
+    rect rgba(80,140,220,0.10)
+    Note over M,S: 模型 ↔ 工具循环（按需调用，每轮有预算）
+    opt 查项目知识
+        M-&gt;&gt;H: mnemon_document_search（每轮 ≤ 1 次，子串加权打分）
+    end
+    opt 查长期记忆
+        M-&gt;&gt;S: mnemon_recall（每轮 ≤ 2 次）/ mnemon_related（≤ 1 次）
+    end
+    opt 个人偏好 / 简短规则
+        M-&gt;&gt;H: mnemon_runtime_memory(target=user|memory)
+        alt Runtime 超容量
+            H-&gt;&gt;H: USER 溢出 → 无工具压缩 worker
+            H-&gt;&gt;S: MEMORY 溢出 → 非 pinned 条目迁移（无可用 Space 则落 runtime/archived）
+        end
+    end
+    opt 项目记录（篇幅较大）
+        M-&gt;&gt;H: mnemon_document_manage(create/update)
+        alt Documents 超 10 MiB
+            H-&gt;&gt;S: 最久未访问的文档 → 冷引用索引写进 Space
+            H-&gt;&gt;H: 正文移到 archived/，然后重试
+        end
+    end
+    opt 明确要求长期保存 / 「/mnemon remember」/ Save to memory
+        M-&gt;&gt;W: mnemon_remember / link / forget
+        W-&gt;&gt;S: memory_bodies → 选最窄的 Space → 写入
+        W--&gt;&gt;M: 回执
+    end
+    end
+
+    M--&gt;&gt;L: 最终回复
+    L-&gt;&gt;MN: agent/turn-stopping
+    MN-&gt;&gt;MN: 活跃度 ≥ 5 且准入通过？<br/>setTimeout(max(30 s, 上次 + 5 min))
+    L--&gt;&gt;U: 回复 · turn/end
+
+    alt 定时器到点前用户又发消息
+        U-&gt;&gt;L: 新一轮 → assemble / pre-step 取消定时器
+    else 到点，agent 空闲且本轮已 turn/end
+        MN-&gt;&gt;R: 启动隔离 review（taskAgentModel，≤ 24k 字上下文）
+        R-&gt;&gt;H: mnemon_document_search
+        alt 写文档（和写 target=memory 互斥）
+            R-&gt;&gt;H: mnemon_document_create（满了就跳过）
+        else 写热记忆
+            R-&gt;&gt;H: mnemon_runtime_memory
+        end
+        R--&gt;&gt;MN: mnemon_subagent_result → 成功就清空活跃度
+    end
+    Note over L,MN: 会话 dispose → 取消 review，释放 View</pre><figcaption>图 1　Mnemon 嵌入 DSH 一轮对话的完整时序</figcaption></figure><h2 id="s3">3. 写入路由：写哪层、调哪个 tool</h2>
+<h3>3.1 工具一览</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>工具</th>
+<th>读/写</th>
+<th>主 agent</th>
+<th>idle review</th>
+<th>写入 worker</th>
+<th>条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>mnemon_runtime_memory</code></td>
+<td>写</td>
+<td>✅</td>
+<td>✅（可关）</td>
+<td>—</td>
+<td><code>writeEnabled</code></td>
+</tr>
+<tr>
+<td><code>mnemon_document_search</code></td>
+<td>读</td>
+<td>✅ 每轮 1 次</td>
+<td>✅</td>
+<td>—</td>
+<td>有 documents Source</td>
+</tr>
+<tr>
+<td><code>mnemon_document_manage</code></td>
+<td>写</td>
+<td>✅（只有根 agent 能 archive）</td>
+<td>—</td>
+<td>—</td>
+<td><code>writeEnabled</code></td>
+</tr>
+<tr>
+<td><code>mnemon_document_create</code></td>
+<td>写</td>
+<td>可见，但 prompt 里从不提它</td>
+<td>✅ <strong>主要使用者</strong></td>
+<td>—</td>
+<td><code>writeEnabled</code></td>
+</tr>
+<tr>
+<td><code>mnemon_recall</code></td>
+<td>读</td>
+<td>✅ 每轮 2 次</td>
+<td>—</td>
+<td>✅</td>
+<td>有 Space Provider</td>
+</tr>
+<tr>
+<td><code>mnemon_related</code></td>
+<td>读</td>
+<td>✅ 每轮 1 次</td>
+<td>—</td>
+<td>✅</td>
+<td>Provider 支持 related</td>
+</tr>
+<tr>
+<td><code>mnemon_remember</code> / <code>link</code> / <code>memory_body_*</code></td>
+<td>写</td>
+<td>✅（会启动写入 worker）</td>
+<td>—</td>
+<td>✅</td>
+<td><code>writeEnabled</code> + Provider 支持</td>
+</tr>
+<tr>
+<td><code>mnemon_forget</code></td>
+<td>写</td>
+<td>✅（只在用户明确要求时）</td>
+<td>—</td>
+<td>自主 worker 拿不到</td>
+<td>Provider 支持 forget</td>
+</tr>
+<tr>
+<td><code>mnemon_status</code> / <code>memory_bodies</code></td>
+<td>查</td>
+<td>✅</td>
+<td>—</td>
+<td>✅（只有 bodies）</td>
+<td>—</td>
+</tr>
+</tbody></table></div>
+<h3>3.2 路由规则</h3>
+<figure class="diagram"><pre class="mermaid">flowchart TD
+    A[要记的内容] --&gt; B{用户是否点名<br/>Runtime / USER.md / MEMORY.md?}
+    B -- 是 --&gt; RT[mnemon_runtime_memory]
+    B -- 否 --&gt; C{"明确要求长期保存到 Space?<br/>/mnemon remember · Save to memory"}
+    C -- 是 --&gt; W[mnemon_remember → 写入 Worker → Space]
+    C -- 否 --&gt; D{用户亲口说的、长期有效的<br/>身份 / 偏好 / 简短规则?}
+    D -- 身份/偏好 --&gt; RU[runtime_memory target=user → USER.md]
+    D -- 简短规则 --&gt; RM[runtime_memory target=memory → MEMORY.md]
+    D -- 否 --&gt; E{项目记录、决策、调研、进展<br/>篇幅足够且可写?}
+    E -- 主 agent --&gt; DM[mnemon_document_manage]
+    E -- idle review --&gt; DC[mnemon_document_create]
+    E -- 否 --&gt; X[不记]
+    RM -. 溢出 .-&gt; S[(Memory Spaces)]
+    DM -. 冷归档引用 .-&gt; S</pre><figcaption>图 2　写入路由决策（prompt 引导 + 代码约束）</figcaption></figure>
+<p><strong>Prompt 引导</strong>（<code>strategy-default-three-tier/src/guidance.ts:1</code>），原文：</p>
+<blockquote>
+<p>Capture only new, explicit, durable user-authored identity/preferences or compact rules needed for future work. Project records, one-off decisions, configuration/account snapshots, investigations and progress belong in Documents when substantial and writable; otherwise skip. <strong>A general request to remember does not change that destination</strong>; honor a user who explicitly chooses Runtime, USER.md or MEMORY.md…</p>
+</blockquote>
+<p><code>mnemon_remember</code> 的工具描述：<em>&quot;Ordinary new hot memory belongs in mnemon_runtime_memory; use direct archival only for explicit long-term persistence or runtime capacity migration.&quot;</em></p>
+<p><strong>代码层面的硬约束：</strong></p>
+<ul>
+<li>idle review 只有 Documents 和 Runtime 两类工具，拿不到 Space 写工具（<code>subagent.ts:76</code>）。</li>
+<li>一次 review 只写一层：<code>document_create</code> 和 <code>runtime_memory(target=memory)</code> 互斥，<code>target=user</code> 不受限（<code>review-tools.ts:32-53</code>）。</li>
+<li>写 Space 总是交给一个写入 worker 子代理：它先调 <code>mnemon_memory_bodies</code>，选最窄的合适 Space；用户点名了某个 Space 时，&quot;write there or nowhere&quot;（<code>subagent-prompts.ts:208</code>）。</li>
+<li>Runtime 和 Documents 的写入由 Host 直接完成，不经过模型。</li>
+</ul>
+<h3>3.3 用户怎么触发</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>目标</th>
+<th>方式</th>
+<th>实际调用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Runtime</td>
+<td>说&quot;记住我喜欢用 bash&quot;这类个人偏好</td>
+<td><code>mnemon_runtime_memory(target=user)</code></td>
+</tr>
+<tr>
+<td>Documents</td>
+<td>说&quot;把这次调研整理成项目文档&quot;</td>
+<td><code>mnemon_document_manage(create)</code></td>
+</tr>
+<tr>
+<td>Documents</td>
+<td>不用操作，idle review 自动沉淀</td>
+<td><code>mnemon_document_create</code></td>
+</tr>
+<tr>
+<td>Documents</td>
+<td>Mnemon UI 的 Documents 页</td>
+<td>RPC <code>mutateDocument</code></td>
+</tr>
+<tr>
+<td><strong>Space</strong></td>
+<td><strong><code>/mnemon remember &lt;内容&gt;</code></strong>（最可靠）</td>
+<td>写入 worker → <code>mnemon_remember</code></td>
+</tr>
+<tr>
+<td>Space</td>
+<td>回复上的大脑图标 → Save to memory</td>
+<td>supervised 写入 worker</td>
+</tr>
+<tr>
+<td>Space</td>
+<td>说&quot;存进 Memory Space 长期保存&quot; / &quot;存到 xxx 空间&quot;</td>
+<td><code>mnemon_remember</code> → worker</td>
+</tr>
+<tr>
+<td>Space</td>
+<td>自动：MEMORY.md 溢出，或文档冷归档</td>
+<td>Host 迁移</td>
+</tr>
+</tbody></table></div>
+<p>⚠️ 只说&quot;记住这个&quot;，<strong>内容多半进不了 Space</strong>：会被路由到 Runtime 或 Documents，或者直接跳过。</p>
+<h2 id="s4">4. 时序逻辑要点</h2>
+<h3>4.1 每轮的预算（<code>strategy-default-three-tier/src/retrieval.ts</code>）</h3>
+<ul>
+<li>Documents 搜索：每个 agent turn <strong>1 次</strong>。第二次不会执行，返回 <code>notRun/budgetExhausted</code>，最多 4 条结果、6000 字。</li>
+<li>Recall：最多 2 次。第 1 次放入 4 条 / 3600 字；全轮合计 6 条，每条 ≤ 1200 字，总计 ≤ 4800 字。</li>
+<li>Related：1 次，并且只能从已放入的 insight 出发。</li>
+</ul>
+<h3>4.2 容量溢出</h3>
+<ul>
+<li><strong>Runtime USER.md 溢出</strong>：交给一个无工具的压缩 worker 压缩，<strong>永远不会进 Space</strong>。</li>
+<li><strong>Runtime MEMORY.md 溢出</strong>：非 pinned 的条目迁移到能精确写入的 Space（有多个候选时由 migration worker 规划路由）；没有可用 Space 就落到 <code>runtime/archived/</code>（<code>runtime-capacity.ts:148-205</code>）。</li>
+<li><strong>Documents 超过 10 MiB</strong>：只有根 agent 通过 <code>document_manage</code> 写入时才会处理：把最久未访问的文档交给 archive planner，把冷引用（标题、摘要、路径、SHA-256）写进 Space，正文移到 <code>archived/</code>，然后重试写入（<code>document-archive.ts:65-210</code>）。<code>document_create</code> 遇到容量满直接失败。</li>
+</ul>
+<h2 id="s5">5. Idle Review</h2>
+<p><strong>是什么</strong>：对话停下来后，在后台复盘最近一段对话、把值得记的内容沉淀下来的隔离 task agent。它<strong>不是独立的操作系统进程</strong>，而是在同一个 DSH Host 进程里新建的一个 <code>HostAgent</code>，有独立的 session id（<code>mnemon-review-v1-*</code>）和自己的模型调用（<code>lifecycle.ts:1570-1640</code>）。</p>
+<p><strong>不是周期性定时</strong>。每轮对话结束时判断一次，满足以下条件才设一个一次性的 <code>setTimeout</code>：</p>
+<ol>
+<li><strong>开关</strong>：<code>writeEnabled</code>、<code>!confirmWrites</code>、<code>writebackMode=guided</code>、<code>idleReview.enabled</code>、Agent Teams 未启用（或 <code>agentTeams: scoped</code>）、strategy 驱动 idle review。</li>
+<li><strong>次数</strong>：<code>idleReviewAttempts &lt; maxPerSession</code>（默认 20）。计数在 <strong>review 启动时就加 1</strong>，跳过和失败也算一次。计数只在内存里，重启后归零；开启 <code>persistWatermark</code> 才按目录持久化（<code>lifecycle.ts:728,761</code>）。</li>
+<li><strong>活跃度 ≥ 5</strong>：<code>min(用户字数/50, 3) + 轮数 + min(工具调用次数/5, 2) + 工具种类分(3 种→1，≥4 种→2)</code>（<code>review-activity.ts</code>）。</li>
+<li><strong>准入</strong>：用户没说&quot;别记&quot;，并且满足下面任一项：用户明确要求记住、用户输入 ≥ 320 字、回复 ≥ 600 字、用过非 <code>mnemon_*</code> 的工具。</li>
+</ol>
+<p><strong>延迟</strong>：<code>max(30 s, 上次 review + 5 min − 现在)</code>。期间来了新消息就取消。</p>
+<p><strong>执行</strong>：模型按 <code>taskAgentModel</code> 选取（见第 7 节），<code>maxTokens</code> 16384，上下文最多 24000 字。工具只有 <code>document_search</code>、<code>runtime_memory</code>、<code>document_create</code> 和结果工具 <code>mnemon_subagent_result</code>。成功（包括跳过）会清空累计的活跃度，失败则保留。</p>
+<h2 id="s6">6. Project Documents 的实现</h2>
+<ul>
+<li><strong>存储</strong>：<code>documents/index.json</code> 是元数据的权威来源；正文是 <code>active/*.md</code> 和 <code>archived/*.md</code>。</li>
+<li><strong>搜索</strong>（<code>plugins/dsh-mnemon-source-documents/src/controller.ts:283</code>）：<strong>不是 grep，也不是向量检索</strong>，而是在内存里逐篇做 <code>String.includes()</code> 加权打分。<ul>
+<li>分词：NFKC 规范化后转小写；中文按**二元组（bigram）**切分；其他文字按 <code>[\p{L}\p{N}_-]+</code> 切词，丢掉单字符，最多 64 个 token。</li>
+<li>打分：整句命中标题 +12 / 描述 +7 / 正文 +4；每个 token 命中标题 +4 / 描述 +2 / 正文 +1。</li>
+<li>过滤：token 少于 4 个时至少命中 1 个，否则至少命中 <code>max(2, ⌈n/4⌉)</code> 个。</li>
+<li>排序：分数降序，相同时按更新时间降序；默认返回 20 条（≤ 50）。命中的文档会刷新 <code>lastAccessedAt</code>，影响以后的冷归档顺序。</li>
+</ul>
+</li>
+<li><strong>局限</strong>：没有语义（搜&quot;部署&quot;找不到&quot;上线&quot;）；没有 IDF，高频二元组会抬高噪音；每次搜索 O(总文本量)，靠 10 MiB 上限兜底。</li>
+</ul>
+<h2 id="s7">7. Task 模型配置（idle review 用哪个模型）</h2>
+<p>配置项 <code>mnemon.taskAgentModel</code>，UI 路径：Layered strategy 页 → <strong>Background tasks → Task Agent model</strong>。</p>
+<pre><code class="language-yaml">mnemon:
+  taskAgentModel:
+    mode: fixed          # inherit | fixed
+    provider: deepseek   # fixed 时必填
+    model: deepseek-chat # fixed 时必填
+    # followConversation: true   # inherit 下：跟随对话
+</code></pre>
+<p>idle review 实际的选择逻辑（<code>lifecycle.ts:1580-1590</code>）：<code>fixed ?? 当前对话的路由 ?? 父 agent 的路由 / 全局默认</code>。也就是说，<strong>只要不是 <code>fixed</code>，review 就跟随当前对话的模型</strong>（包括 reasoning effort）。主对话用的是贵模型时，review 也按同样的价格计费；想省钱就设 <code>fixed</code>。注意 <code>fixed</code> 同时影响写入、归档、压缩、provider 选择等所有 Mnemon 后台 worker。</p>
+<h2 id="s8">8. Mnemon CLI 与 Mnemon Native</h2>
+<p><strong>Mnemon CLI</strong>：Go 写的本地二进制，是 Memory Spaces 默认 Provider <strong>Mnemon Native</strong> 的后端。它<strong>不是必须的</strong>，文档标为 &quot;Recommended; you can add it later&quot;。</p>
+<pre><code class="language-sh">npm install --global @mnemon-dev/mnemon@latest   # 或 brew install --cask mnemon-dev/tap/mnemon / go install
+mnemon --version
+</code></pre>
+<p>查找顺序：<code>mnemon.cliPath</code> 用户设置 / <code>MNEMON_CLI_PATH</code> 环境变量 &gt; PATH 和常见安装目录。</p>
+<p><strong>没有 CLI 时</strong>：</p>
+<ul>
+<li>不能用：Native Space（所有 <code>mnemon.db</code> 的读写）、指向 Native 的 recall/remember/link/related/forget/body_*、<code>body_merge</code>（只有 Native 支持）、embedding、gc、log、import，以及 Runtime 溢出时迁移到 Native。</li>
+<li>照常可用：Runtime memory、Project Documents、Skills、第三方 Provider 的 Space。</li>
+<li>推断：上面&quot;不能用&quot;的清单是根据架构推出来的；官方文档只写了 &quot;Only Mnemon Native uses the Mnemon CLI&quot;。</li>
+</ul>
+<h3>8.1 Native 存储布局</h3>
+<pre><code>&lt;storageRoot&gt;/                 # Global: MNEMON_DATA_DIR 或 ~/.mnemon；Workspace: &lt;ws&gt;/.mnemon
+  active                       # Mnemon 自己的默认 Store 指针
+  data/
+    .dsh-memory-bodies.json    # DSH 的 Space 目录（名称、描述、激活状态）
+    &lt;memory-space-id&gt;/
+      mnemon.db                # 一个 Space 对应一个 SQLite Store
+</code></pre>
+<h3>8.2 <code>mnemon.db</code> 表结构</h3>
+<p>来源：<code>mnemon/internal/memory/store/db.go:314-480</code>。<code>PRAGMA user_version = 1</code>（embedding 已迁移为 float32）。<code>records.db</code>、<code>timelines</code>、<code>overlays</code>、<code>accounts</code>、<code>attempts</code>、<code>replies</code> 等表<strong>不在 mnemon.db 里</strong>，属于 records 通道和 memoryagent 的其他数据库文件。</p>
+<figure class="diagram"><pre class="mermaid">erDiagram
+    insights ||--o{ edges : "source_id"
+    insights ||--o{ edges : "target_id"
+    insights ||--o{ oplog : "insight_id (可空, 非 FK)"
+    insights {
+        TEXT id PK
+        TEXT content
+        TEXT category "preference|decision|fact|insight|context|general"
+        INTEGER importance "1-5, 默认 3"
+        TEXT tags "JSON"
+        TEXT entities "JSON"
+        TEXT source "默认 user"
+        INTEGER access_count
+        TEXT stored_at
+        TEXT created_at
+        TEXT updated_at
+        TEXT deleted_at "软删除"
+        TEXT last_accessed_at
+        BLOB embedding "float32"
+        REAL effective_importance "默认 0.5"
+    }
+    edges {
+        TEXT source_id PK
+        TEXT target_id PK
+        TEXT edge_type PK "temporal|semantic|causal|entity|supersedes"
+        REAL weight
+        TEXT metadata "JSON"
+        TEXT created_at
+    }
+    oplog {
+        INTEGER id PK
+        TEXT operation
+        TEXT insight_id
+        TEXT detail
+        TEXT created_at
+    }</pre><figcaption>图 3　mnemon.db 实体关系</figcaption></figure>
+<h4><code>insights</code>：记忆节点</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>列</th>
+<th>类型</th>
+<th>默认</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>id</code></td>
+<td>TEXT PK</td>
+<td>—</td>
+<td>insight ID</td>
+</tr>
+<tr>
+<td><code>content</code></td>
+<td>TEXT NOT NULL</td>
+<td>—</td>
+<td>记忆正文</td>
+</tr>
+<tr>
+<td><code>category</code></td>
+<td>TEXT</td>
+<td><code>&#39;general&#39;</code></td>
+<td><code>preference</code> / <code>decision</code> / <code>fact</code> / <code>insight</code> / <code>context</code> / <code>general</code></td>
+</tr>
+<tr>
+<td><code>importance</code></td>
+<td>INTEGER</td>
+<td><code>3</code></td>
+<td>1–5</td>
+</tr>
+<tr>
+<td><code>tags</code></td>
+<td>TEXT</td>
+<td><code>&#39;[]&#39;</code></td>
+<td>JSON 数组</td>
+</tr>
+<tr>
+<td><code>entities</code></td>
+<td>TEXT</td>
+<td><code>&#39;[]&#39;</code></td>
+<td>JSON 数组，实体名</td>
+</tr>
+<tr>
+<td><code>source</code></td>
+<td>TEXT</td>
+<td><code>&#39;user&#39;</code></td>
+<td>来源标记</td>
+</tr>
+<tr>
+<td><code>access_count</code></td>
+<td>INTEGER</td>
+<td><code>0</code></td>
+<td>被 recall/show 的次数</td>
+</tr>
+<tr>
+<td><code>stored_at</code></td>
+<td>TEXT</td>
+<td>触发器补当前时间</td>
+<td>写入本 Store 的物理时间，retention 宽限期按它算</td>
+</tr>
+<tr>
+<td><code>created_at</code> / <code>updated_at</code></td>
+<td>TEXT NOT NULL</td>
+<td>—</td>
+<td>事件时间 / 更新时间（RFC3339）</td>
+</tr>
+<tr>
+<td><code>deleted_at</code></td>
+<td>TEXT</td>
+<td>NULL</td>
+<td><strong>软删除</strong>标记，<code>forget</code> 只写这一列</td>
+</tr>
+<tr>
+<td><code>last_accessed_at</code></td>
+<td>TEXT</td>
+<td>NULL</td>
+<td>最近访问时间（衰减用）</td>
+</tr>
+<tr>
+<td><code>embedding</code></td>
+<td>BLOB</td>
+<td>NULL</td>
+<td>float32 向量；NULL 即 <code>embedded:false</code>，语义召回会漏掉它</td>
+</tr>
+<tr>
+<td><code>effective_importance</code></td>
+<td>REAL</td>
+<td><code>0.5</code></td>
+<td>动态重要度，见下</td>
+</tr>
+</tbody></table></div>
+<p><code>effective_importance = baseWeight(importance) × max(1, ln(1+access_count)) × 0.5^(距上次访问天数/30) × (1 + 0.1×min(边数, 5))</code>，其中 <code>baseWeight</code>：5→1.0，4→0.8，3→0.5，2→0.3，1→0.15。
+<strong>免清理</strong>：<code>importance ≥ 4</code> 或 <code>access_count ≥ 3</code> 的条目永远不会被 <code>gc</code> 自动清理。默认上限 1000 条，超出后每批清理 10 条（<code>node.go:20-26, 297-336</code>）。</p>
+<p>索引：<code>category</code>、<code>deleted_at</code>；活跃记录的部分索引 <code>(deleted_at, created_at DESC)</code>、<code>(source, created_at)</code>、<code>(deleted_at, importance DESC, created_at DESC)</code>；<code>stored_at</code>、<code>effective_importance</code>；gc 用的复合索引 <code>idx_prune_candidates</code> 和 <code>idx_prune_age_candidates</code>。</p>
+<h4><code>edges</code>：关系图</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>列</th>
+<th>类型</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>source_id</code> / <code>target_id</code></td>
+<td>TEXT NOT NULL</td>
+<td>指向 <code>insights.id</code>，<code>ON DELETE CASCADE</code></td>
+</tr>
+<tr>
+<td><code>edge_type</code></td>
+<td>TEXT NOT NULL</td>
+<td>CHECK ∈ <code>temporal</code> / <code>semantic</code> / <code>causal</code> / <code>entity</code> / <code>supersedes</code></td>
+</tr>
+<tr>
+<td><code>weight</code></td>
+<td>REAL，默认 1.0</td>
+<td>边权重</td>
+</tr>
+<tr>
+<td><code>metadata</code></td>
+<td>TEXT，默认 <code>&#39;{}&#39;</code></td>
+<td>JSON</td>
+</tr>
+<tr>
+<td><code>created_at</code></td>
+<td>TEXT NOT NULL</td>
+<td>—</td>
+</tr>
+</tbody></table></div>
+<p>主键 <code>(source_id, target_id, edge_type)</code>。覆盖索引 <code>idx_edges_source_cover</code> 和 <code>idx_edges_target_cover</code> 服务 recall 的 beam search；部分索引 <code>idx_edges_supersedes</code> 用来快速判断某条记忆是否已被取代。<code>supersedes</code> 是代码里新加的类型，dsh-mnemon 文档只列了前 4 种；历史上的 <code>narrative</code> 类型已被迁移删除。</p>
+<h4><code>oplog</code>：操作日志</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>列</th>
+<th>类型</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>id</code></td>
+<td>INTEGER PK AUTOINCREMENT</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>operation</code></td>
+<td>TEXT NOT NULL</td>
+<td><code>remember</code> / <code>recall</code> / <code>recall:basic</code> / <code>search</code> / <code>show</code> / <code>gc_compact</code> / <code>gc_keep</code> …</td>
+</tr>
+<tr>
+<td><code>insight_id</code></td>
+<td>TEXT</td>
+<td>相关 insight（可为空）</td>
+</tr>
+<tr>
+<td><code>detail</code></td>
+<td>TEXT</td>
+<td>例如 <code>q=… hits=N</code></td>
+</tr>
+<tr>
+<td><code>created_at</code></td>
+<td>TEXT NOT NULL</td>
+<td>有索引</td>
+</tr>
+</tbody></table></div>
+<p>最多保留 5000 条（<code>oplog.go:10</code>），由 <code>mnemon log</code> 读取。</p>
+<h2 id="s9">9. 配置速查</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>键</th>
+<th>默认</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>writeEnabled</code></td>
+<td><code>true</code></td>
+<td>总写入开关</td>
+</tr>
+<tr>
+<td><code>confirmWrites</code></td>
+<td><code>false</code></td>
+<td>打开后 idle review 不运行</td>
+</tr>
+<tr>
+<td><code>routingGuidance</code></td>
+<td><code>true</code></td>
+<td>是否注入 <code>mnemon:routing</code> 段</td>
+</tr>
+<tr>
+<td><code>idleReview.enabled</code></td>
+<td>—</td>
+<td>idle review 开关</td>
+</tr>
+<tr>
+<td><code>idleReviewMs</code></td>
+<td><code>30000</code></td>
+<td>空闲多久后 review（5 s–24 h）</td>
+</tr>
+<tr>
+<td><code>idleReview.minIntervalMs</code></td>
+<td><code>300000</code></td>
+<td>两次 review 的最小间隔</td>
+</tr>
+<tr>
+<td><code>idleReview.maxPerSession</code></td>
+<td><code>20</code></td>
+<td>每个会话最多 review 次数</td>
+</tr>
+<tr>
+<td><code>idleReview.maxContextChars</code></td>
+<td><code>24000</code></td>
+<td>review 读取的上下文上限</td>
+</tr>
+<tr>
+<td><code>idleReview.maxTokens</code></td>
+<td><code>16384</code></td>
+<td>review 最大输出</td>
+</tr>
+<tr>
+<td><code>idleReview.runtimeMemory</code></td>
+<td>—</td>
+<td>review 是否可以写 Runtime</td>
+</tr>
+<tr>
+<td><code>idleReview.persistWatermark</code></td>
+<td><code>false</code></td>
+<td>次数和水位是否持久化</td>
+</tr>
+<tr>
+<td><code>runtimeMemory.userLimitBytes</code> / <code>memoryLimitBytes</code></td>
+<td>4 KiB / 10 KiB</td>
+<td>Runtime 容量</td>
+</tr>
+<tr>
+<td><code>documents.limitBytes</code></td>
+<td>10 MiB</td>
+<td>Documents active 总容量</td>
+</tr>
+<tr>
+<td><code>taskAgentModel</code></td>
+<td><code>{mode: inherit}</code></td>
+<td>后台 worker 和 review 用的模型</td>
+</tr>
+<tr>
+<td><code>cliPath</code> / <code>MNEMON_CLI_PATH</code></td>
+<td>—</td>
+<td>Mnemon CLI 路径</td>
+</tr>
+</tbody></table></div>
+<h2 id="s10">10. 坑和文档与代码的差异</h2>
+<ol>
+<li><strong>&quot;记住&quot;不等于写进 Space</strong>：要进 Space，用 <code>/mnemon remember</code> 或者明确说&quot;长期保存到 Space&quot;。</li>
+<li><strong><code>document_create</code> 基本只有 idle review 在用</strong>；主 agent 用 <code>document_manage</code>，容量满时会自动归档腾地方，<code>create</code> 会直接失败。</li>
+<li><strong>review 跟随对话的模型计费</strong>，除非设 <code>taskAgentModel.mode: fixed</code>。</li>
+<li><strong>Headless 模式下进程退出，待执行的 review 就丢了</strong>。</li>
+<li>文档说 watermark 不持久化，实际代码有 <code>idleReview.persistWatermark</code> 开关，默认关。</li>
+<li>文档里的 system 段名是 <code>mnemon:runtime-memory-protocol</code>，代码实际叫 <code>mnemon:strategy</code>（order 149）。</li>
+<li>dsh-mnemon 文档列了 4 种边类型，mnemon 的 schema 实际有 5 种（多了 <code>supersedes</code>）。</li>
+<li>dsh-mnemon 文档写的 Node 要求是 <code>^22.19 || &gt;=24</code>，DSH 0.2.2-rc.5 要求 <code>&gt;=24.9</code>，以后者为准。</li>
+</ol>
+<h2 id="s11">11. Harness 引入 dsh-mnemon 工作步骤</h2>
+<figure class="diagram"><pre class="mermaid">flowchart LR
+    P0["0 · 已确认前提<br/>SDK one-shot server · 用户 datadir 隔离<br/>共享 LLM 代理额度 · 需要语义召回"] --&gt; P1["1 · 版本检查<br/>DSH 0.2.2-rc.5 · Node ≥ 24.9<br/>pnpm · CLI ≥ 0.2.13"]
+    P1 --&gt; P2["2 · 联网机准备离线包<br/>内网 npm 仓库 / link: / pnpm store<br/>CLI Release 二进制 · embedding"]
+    P2 --&gt; P3["3 · Windows 单独跑通<br/>headless 一次性运行<br/>Runtime + Documents + 隔离"]
+    P3 --&gt; P4["4 · 必做<br/>Native CLI + Embedding<br/>跨进程语义召回 · 冷启动耗时"]
+    P4 --&gt; P5["5 · 接入 Harness<br/>MNEMON_DATA_DIR 按用户注入<br/>并发写压测 · 额度与超时"]
+    P5 --&gt; P6["6 · Linux 部署<br/>路径 / 权限 / 持久卷<br/>禁止 kill -9 · 灰度"]
+    P6 --&gt; P7["7 · 运维升级<br/>插件 → DSH → 插件<br/>换模型批量重嵌入"]
+    P5 -.第二期.-&gt; P8["idle review<br/>延迟退出 + persistWatermark"]</pre><figcaption>图 4　Harness 引入 dsh-mnemon 的阶段与依赖</figcaption></figure><blockquote>
+<p>前提：Harness 已集成 DSH；Harness 上游有频控、鉴权；Harness 服务可以单独运行。开发机是 Windows，大部分外网访问不了；部署机是 Linux。Embedding 可以复用现有服务，也可以新建。
+依据：dsh-mnemon 0.5.58 源码与文档、mnemon CLI 源码、DSH 0.2.2-rc.5 源码。标注 <strong>[待验证]</strong> 的步骤需要实际跑通才算数。</p>
+</blockquote>
+<h3>阶段 0：已确认的接入前提，以及它们带来的约束</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>问题</th>
+<th>已确认</th>
+<th>对 Mnemon 的影响</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>0.1</td>
+<td>Harness 怎么驱动 DSH</td>
+<td><strong>SDK（JSON-RPC）</strong>。每个会话的每一轮起一个 one-shot server，同一会话的多轮靠磁盘文件串起来</td>
+<td><strong>idle review 基本不会执行</strong>：它要等 turn 结束后至少 <code>idleReviewMs</code>（默认 30 s，最小 5 s）才启动，而 one-shot server 在 turn 结束后就退出，dispose 时会取消定时器。活跃度、review 次数这些状态都在进程内存里，每一轮都会清零。Memory System 界面也用不上</td>
+</tr>
+<tr>
+<td>0.2</td>
+<td>多用户怎么隔离</td>
+<td>上游传入<strong>用户维度的 datadir</strong>，Harness 拼出完整路径写数据，session 是它下面的子目录</td>
+<td>隔离天然成立，前提是 <strong>Mnemon 根目录挂在用户 datadir 下面、和 session 子目录平级</strong>，不能放进 session 目录（放进去就成了每个会话一份记忆）。同一用户多个会话并发时，会有多个进程同时写同一个根目录（见 5.3）</td>
+</tr>
+<tr>
+<td>0.3</td>
+<td>模型请求链路</td>
+<td>DSH 走 <strong>Harness 的 LLM 代理</strong>。Harness 层没有频控，只有被动的退避重试，和主对话<strong>共享额度和频率</strong></td>
+<td>Mnemon 的后台模型调用（写入 worker、Runtime 压缩、Documents 冷归档）和主对话抢同一份额度。被限流时只能靠退避重试，会拉长这一轮的耗时</td>
+</tr>
+<tr>
+<td>0.4</td>
+<td>需不需要语义召回</td>
+<td><strong>需要</strong></td>
+<td>必须装 <strong>Mnemon CLI</strong>（Native Space），并配 <strong>embedding</strong>。阶段 4 从&quot;可选&quot;变成&quot;必做&quot;</td>
+</tr>
+</tbody></table></div>
+<p><strong>据此定下的方案</strong>：</p>
+<ul>
+<li><strong>存储</strong>：<code>storageScope: global</code>，Harness 在拉起 one-shot server 时设环境变量 <code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>（<code>src/host/config/paths.ts:31</code>）。每次拉起进程都要设，不需要按用户生成 YAML。</li>
+<li><strong>自动沉淀</strong>：第一期关掉 idle review（<code>idleReview.enabled: false</code>），只靠主 agent 在对话里按提示词写入（<code>mnemon_runtime_memory</code>、<code>mnemon_document_manage</code>、<code>mnemon_remember</code>）。想要自动沉淀的话，第二期再按 5.5 的方案评估。</li>
+<li><strong>后台模型</strong>：<code>taskAgentModel</code> 固定成便宜模型，减少和主对话抢额度。</li>
+<li><strong>语义召回</strong>：Native Space + 统一的 embedding 服务，Windows 和 Linux 用<strong>同一个模型</strong>。</li>
+</ul>
+<h3>阶段 1：检查版本和兼容性（Windows 开发机）</h3>
+<ol>
+<li><strong>DSH 版本</strong>：<code>dsh --version</code>（或者看 Harness 依赖的 <code>@deepseek-ai/dsh</code> / SDK 包版本）。<ul>
+<li>dsh-mnemon 0.5.58 声明的范围：<code>engines.dsh = &quot;&gt;=0.2.0-rc.2 &lt;0.2.1-0 || &gt;=0.2.1-rc.1 &lt;0.3.0-0&quot;</code>。不在范围内，安装和启动都会被拒绝。</li>
+<li><strong>实际验证过的</strong>：<code>0.2.2-rc.1/2/3/4/5</code>、<code>0.2.1-rc.3</code>、<code>0.2.0-rc.2</code>。<strong>alpha 版本（比如 0.2.3-alpha.x）虽然在范围内，但官方不再测试</strong>。建议把 Harness 里的 DSH 固定在 <code>0.2.2-rc.5</code>。</li>
+<li>DSH 是 0.1.x 或 0.2.1-alpha.x 的话，只能用旧版 dsh-mnemon（0.5.16 / 0.5.30），或者先升级 DSH。</li>
+</ul>
+</li>
+<li><strong>Node</strong>：DSH 0.2.2 要求 <strong>Node ≥ 24.9</strong>。Windows 和 Linux 用<strong>同一个小版本</strong>，比如都用 24.x LTS。</li>
+<li><strong>pnpm</strong>：DSH 装插件要调用 pnpm，必须在 PATH 里，<code>pnpm --version</code> 能输出版本。</li>
+<li><strong>确定 dsh-mnemon 版本</strong>：固定一个具体版本（比如 <code>0.5.58</code>），不用 <code>latest</code>。pnpm 11 有&quot;发布 24 小时内不选新版本&quot;的规则，不固定版本的话，每台机器装出来的版本可能不一样。</li>
+<li><strong>Mnemon CLI</strong>：要 ≥ <code>0.2.9</code>，<strong>用 embedding 模型检查要 ≥ <code>0.2.13</code></strong>。语义召回是必需的，所以按 ≥ 0.2.13 准备。</li>
+<li><strong>SDK 用的 profile</strong>：确认 Harness 的 one-shot server 用的是哪个 profile（headless 或自定义），插件要装进<strong>这个</strong> profile。</li>
+</ol>
+<p>产出：一张&quot;版本基线表&quot;（DSH / Node / pnpm / dsh-mnemon / mnemon CLI / embedding 模型和维度），后面所有环境都照这张表来。</p>
+<h3>阶段 2：在联网机器上准备离线包</h3>
+<p>在一台能联网的机器上（最好也是 Windows x64；Linux 包也在这一步一起准备）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>物料</th>
+<th>Windows 开发机</th>
+<th>Linux 部署机</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Node 24.x</td>
+<td><code>node-v24.x-x64.msi</code> 或 zip</td>
+<td><code>node-v24.x-linux-x64.tar.xz</code></td>
+<td>两边版本一致</td>
+</tr>
+<tr>
+<td>pnpm</td>
+<td><code>pnpm</code> standalone exe，或 <code>npm pack pnpm@&lt;版本&gt;</code></td>
+<td>同版本</td>
+<td></td>
+</tr>
+<tr>
+<td>DSH</td>
+<td>Harness 已经带了；没带就 <code>npm pack @deepseek-ai/dsh@0.2.2-rc.5</code> 并带上依赖</td>
+<td>同</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>dsh-mnemon 及依赖</strong></td>
+<td>见下面三种方案</td>
+<td>同</td>
+<td>主包加 18 个子包，加 zod、yaml、fflate、cosmokit、schemastery，<strong>都是纯 JS，没有原生模块</strong>，所以同一份依赖树跨平台能用 <strong>[待验证]</strong></td>
+</tr>
+<tr>
+<td><strong>Mnemon CLI（必需）</strong></td>
+<td>GitHub Release：<code>mnemon_&lt;v&gt;_windows_amd64.zip</code> + <code>checksums.txt</code></td>
+<td><code>mnemon_&lt;v&gt;_linux_amd64.tar.gz</code></td>
+<td><strong>直接用 Release 二进制</strong>，不走 npm 包（npm 包按平台拉可选依赖，离线容易缺东西），然后用 <code>cliPath</code> 或 <code>MNEMON_CLI_PATH</code> 指定路径</td>
+</tr>
+<tr>
+<td>Embedding 模型（新建时）</td>
+<td>Ollama 安装包 + 模型文件（比如 <code>bge-m3</code>、<code>qwen3-embedding:0.6b</code>）</td>
+<td>同，或者部署成独立服务</td>
+<td>复用现有服务就不需要这一行。Windows 开发机连不上现有服务的话，本地起一个<strong>同名同版本</strong>的模型</td>
+</tr>
+</tbody></table></div>
+<p><strong>dsh-mnemon 离线安装，三种方案（按推荐顺序）：</strong></p>
+<ul>
+<li><strong>方案 A：内网 npm 仓库（推荐）</strong>。在 Nexus / Verdaccio 里代理或上传 <code>dsh-mnemon@0.5.58</code> 及全部依赖，然后在 Windows 和 Linux 上都执行 <code>pnpm config set registry &lt;内网地址&gt;</code>。DSH 安装插件时会读 pnpm 的 registry 配置（<code>plugin-manager/src/operations.ts:652</code>）。以后升级也最省事。</li>
+<li><strong>方案 B：预装目录 + <code>link:</code></strong>。在联网机器上 <code>mkdir mnemon-pkg &amp;&amp; cd mnemon-pkg &amp;&amp; pnpm add dsh-mnemon@0.5.58 --node-linker=hoisted</code>，把整个目录打包拷过去，然后执行 <code>dsh plugin --profile &lt;p&gt; add &quot;link:&lt;绝对路径&gt;/node_modules/dsh-mnemon&quot;</code>。DSH 支持 <code>link:</code> 路径安装（<code>install-spec.ts:18</code>）<strong>[待验证：依赖能否从上级 node_modules 正确解析]</strong>。</li>
+<li><strong>方案 C：pnpm store 离线</strong>。联网机器上 <code>pnpm store path</code> 找到 store，预先拉好包，把 store 拷过去，再配置 <code>pnpm config set offline true</code>（或 <code>prefer-offline</code>）。DSH 调用 pnpm 时会走本地 store <strong>[待验证]</strong>。</li>
+</ul>
+<p>物料清单都记 SHA256，导入内网时逐一校验。</p>
+<h3>阶段 3：Windows 开发机跑通 DSH + Mnemon（最小闭环）</h3>
+<p>目标：<strong>不接 Harness</strong>，先用单独的 DSH 跑通，排除 Harness 本身的干扰。用 headless 一次性运行来模拟 one-shot server 的生命周期。</p>
+<ol>
+<li>用独立的 <code>DSH_HOME</code>，不污染 Harness 的配置：PowerShell 里 <code>$env:DSH_HOME = &quot;D:\dsh-sandbox&quot;</code>。</li>
+<li>安装插件（以方案 A 为例）：<pre><code class="language-powershell">dsh plugin --profile headless add dsh-mnemon@0.5.58
+dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory System 界面里查看数据
+</code></pre>
+失败的话先看错误：<code>incompatible with DSH</code>（版本范围不对）/ <code>pnpm was not found</code> / registry 连不上。</li>
+<li>写一份<strong>最小配置</strong>（<code>$DSH_HOME/profiles/headless/cordis.patch.yml</code> 里的 <code>mnemon</code> 段）：<pre><code class="language-yaml">mnemon:
+  storageScope: global
+  taskAgentModel: { mode: fixed, provider: &lt;便宜模型的 provider&gt;, model: &lt;便宜模型&gt; }
+  idleReview: { enabled: false }
+</code></pre>
+数据目录用环境变量给：<code>$env:MNEMON_DATA_DIR = &quot;D:\harness-data\user-1\mnemon&quot;</code>。
+注意：不要把插件自带的 <code>cordis.patch.yml</code> 的 <code>insert</code> 块复制进 profile，会产生重复 ID，设置就存不下了。</li>
+<li><strong>功能验收</strong>（每条都要看到结果，每条都用<strong>新的进程</strong>跑，模拟 one-shot）：<ul>
+<li>Runtime：<code>dsh --profile headless &quot;记住我偏好简洁回答&quot;</code>，<code>$MNEMON_DATA_DIR/runtime/memories.json</code> 里出现 <code>target=user</code> 的条目；下一次运行时 Wake 快照里有这一条。</li>
+<li>Documents：让它&quot;把刚才的讨论整理成项目文档&quot;，<code>documents/active/*.md</code> 里出现新文件；下一次运行问相关问题，模型会调用 <code>mnemon_document_search</code>。</li>
+<li>隔离：换一个 <code>MNEMON_DATA_DIR</code> 再跑，上面写的内容都看不到。</li>
+<li><code>writeEnabled</code> 开关切一次，确认关掉后不再写入。<code>confirmWrites</code> 在 SDK 无人值守场景下<strong>保持关闭</strong>（打开后写入要等人确认）。</li>
+</ul>
+</li>
+</ol>
+<h3>阶段 4（必做）：Mnemon Native + Embedding</h3>
+<ol>
+<li>解压 Windows 版 CLI，校验 checksum，<code>mnemon.exe --version</code> 确认 ≥ 0.2.13。</li>
+<li>指定路径：<code>mnemon.cliPath: &#39;D:\tools\mnemon\mnemon.exe&#39;</code>，或者设置环境变量 <code>MNEMON_CLI_PATH</code>（<code>native-cli.ts:180</code>）。one-shot server 每次启动都要能看到这个变量。</li>
+<li><strong>Embedding</strong>：<ul>
+<li>复用现有服务：如果是 OpenAI 兼容接口，<code>endpoint</code> 写到 <code>/v1</code>，再填 <code>apiKey</code>；不是 <code>/v1</code> 结尾的，加 <code>protocol: openai</code>。确认维度，必要时设 <code>MNEMON_EMBED_DIMENSIONS</code>。</li>
+<li>新建服务：在 Linux 上部署 Ollama + 模型，开发机和部署机都连这一个服务，保证<strong>同一个模型</strong>。Windows 开发机连不过去的话，本地起同名同版本的模型，只用于开发数据。</li>
+</ul>
+<pre><code class="language-yaml">mnemon:
+  embedding: { enabled: true, endpoint: http://&lt;embed-host&gt;/v1, model: &lt;model&gt;, apiKey: &#39;&lt;key&gt;&#39;, protocol: auto }
+</code></pre>
+<ul>
+<li>⚠️ <strong>向量和模型绑定</strong>，换模型就得 <code>mnemon embed --all</code> 重新算；开发和生产必须用同一个模型，否则 Space 数据没法互相迁移。</li>
+<li>Embedding 服务不可用时，记忆仍然能写入，只是标记为 <code>embedded:false</code>，语义召回会漏掉这些条目。可以用 <code>mnemon embed --status</code> 检查。embedding 服务恢复后，要有一个补算任务（<code>mnemon embed --all</code> 或只补未嵌入的）<strong>[待验证：具体参数]</strong>。</li>
+</ul>
+</li>
+<li>验收：用 <code>/mnemon remember &lt;内容&gt;</code>（或让模型调用 <code>mnemon_remember</code>）写一条，<code>$MNEMON_DATA_DIR/data/&lt;space&gt;/mnemon.db</code> 的 <code>insights</code> 表里多一行，<code>embedding</code> 列不为空；<strong>换一个新进程</strong>用同义词提问，<code>mnemon_recall</code>（smart 模式）能命中。</li>
+<li><strong>冷启动耗时</strong>：one-shot 模式下每轮都要重新 spawn CLI、打开 SQLite。量一下&quot;带 Mnemon&quot;和&quot;不带 Mnemon&quot;单轮首 token 延迟的差值，记进基线表。</li>
+</ol>
+<h3>阶段 5：接入 Harness（Windows 上联调）</h3>
+<ol>
+<li><strong>固定依赖</strong>：把 dsh-mnemon 的安装写进 Harness 的构建或初始化脚本（<code>dsh plugin --profile &lt;p&gt; add dsh-mnemon@0.5.58</code> 或 <code>link:</code>），做到可重复执行，不依赖手动在 UI 上点。装在 one-shot server 用的那个 profile 里。</li>
+<li><strong>配置下发</strong>：<ul>
+<li>所有用户共用的部分（<code>storageScope: global</code>、<code>taskAgentModel</code>、<code>embedding</code>、<code>idleReview.enabled: false</code>）写进 profile 的 <code>cordis.patch.yml</code>，跟 Harness 一起发版。</li>
+<li>每个用户不同的部分只有数据目录：Harness 拉起 one-shot server 时设 <code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>，同时设 <code>MNEMON_CLI_PATH</code>。</li>
+<li>密钥（embedding apiKey、第三方 Provider 的凭据）通过环境变量或 Harness 的密钥系统注入，<strong>不要写进仓库</strong>。注意第三方 Provider 的凭据保存在 <code>&lt;root&gt;/state/memory-providers.json</code>，也就是每个用户的数据目录里。</li>
+</ul>
+</li>
+<li><strong>多用户隔离和并发</strong>：<ul>
+<li>目录结构：<code>&lt;用户datadir&gt;/sessions/&lt;session&gt;/...</code>（Harness 现有）和 <code>&lt;用户datadir&gt;/mnemon/</code>（新增）平级。</li>
+<li>不同用户：根目录不同，天然隔离。要写测试：用户 A 写入的内容，用户 B 搜不到。</li>
+<li>同一用户的多个会话并发：多个进程同时写同一个根目录。Runtime 和 Documents 用文件锁（<code>.memories.lock</code>、<code>.index.lock</code>，<code>wx</code> 方式创建，等锁最多 5 s，超过 30 s 的锁视为残留并清掉）；<code>mnemon.db</code> 用 SQLite WAL。<strong>要专门压测</strong>：同一用户 2～3 个会话同时写，确认没有 <code>timed out waiting for ... lock</code>，也没有丢数据 <strong>[待验证]</strong>。</li>
+<li>进程被强杀时可能留下锁文件，30 s 后会自动失效；这段时间里同一用户的写入会失败。</li>
+</ul>
+</li>
+<li><strong>鉴权</strong>：<ul>
+<li>Harness 自己做鉴权；SDK 走 JSON-RPC，不暴露 DSH 的 Web 界面，所以不需要 <code>--trusted-host</code>、<code>remoteAccess</code>。</li>
+<li>记忆只能通过对话里的工具读写。需要管理界面的话，由 Harness 自己读 <code>&lt;用户datadir&gt;/mnemon/</code> 下的文件来做，不要代理 DSH 的 Memory System 界面。</li>
+</ul>
+</li>
+<li><strong>自动沉淀（第二期，可选）</strong>：one-shot 模式下 idle review 默认不会执行。想要的话有两条路，都需要实测：<ul>
+<li><strong>延迟退出</strong>：Harness 在 turn 结束后不立即关掉 server，而是多留一段时间；配置 <code>idleReviewMs: 5000</code>（允许的最小值）、<code>idleReview.persistWatermark: true</code>（把 review 次数和上次时间写到 <code>&lt;root&gt;/state/idle-review/&lt;sessionId 的 sha256&gt;.json</code>，让 <code>maxPerSession</code>、<code>minIntervalMs</code> 跨进程生效）。代价是每个 server 多活&quot;5 s + review 耗时&quot;（review 最多输出 16k token，可能要几十秒），而且 <strong>活跃度分数还在内存里、每轮清零</strong>，单轮活跃度要 ≥ 5 才会触发 <strong>[待验证：SDK 恢复会话时 agent.id 是否不变；单轮能否达到阈值]</strong>。</li>
+<li><strong>不用 idle review</strong>：在系统提示词或 Harness 的 skill 里加强&quot;值得记的内容要主动写入&quot;的指引，让主 agent 在本轮里写完。成本可控，效果取决于模型遵循程度。</li>
+<li>推荐先走第二条，看一段时间的写入量再决定要不要做第一条。</li>
+</ul>
+</li>
+<li><strong>额度和频控</strong>（对应 0.3）：<ul>
+<li>本轮内会额外调用模型的地方：<code>mnemon_remember</code> 的写入 worker、Runtime 溢出时的压缩 worker、Documents 超 10 MiB 时的冷归档。它们都走同一个 LLM 代理，和主对话共享额度。</li>
+<li><code>taskAgentModel.mode: fixed</code> + 便宜模型；如果代理能按模型分配额度，给后台模型单独一份。</li>
+<li>被限流时代理只做被动退避，worker 会跟着等，这一轮会变慢。要设一个整轮超时，超时后主回复照常返回，记忆写入失败要能在日志里看到。</li>
+<li>在代理日志里区分前台和后台请求：后台 task agent 有独立的 session id，形如 <code>mnemon-task-v1-*</code>（启用 idle review 时还有 <code>mnemon-review-v1-*</code>）<strong>[待验证：代理侧能否拿到这个 id]</strong>。</li>
+</ul>
+</li>
+<li><strong>联调用例</strong>：<ul>
+<li>两个用户并发对话、写入、召回，互相看不到对方的数据。</li>
+<li>同一用户两个会话并发写入，没有锁超时、没有丢数据。</li>
+<li>同一会话多轮（多次 one-shot），记忆前后能接上。</li>
+<li>embedding 服务停掉时主对话正常，写入标记 <code>embedded:false</code>；恢复后补算能找回。</li>
+<li>代理限流时主对话正常完成，记忆写入的失败在日志里可见。</li>
+</ul>
+</li>
+</ol>
+<h3>阶段 6：Linux 部署</h3>
+<ol>
+<li>用同一份离线物料：Node、pnpm、dsh-mnemon 依赖、<code>mnemon_&lt;v&gt;_linux_amd64.tar.gz</code>。</li>
+<li><strong>路径和权限</strong>：<ul>
+<li><code>cliPath</code>（或 <code>MNEMON_CLI_PATH</code>）改成 Linux 路径，<code>MNEMON_DATA_DIR</code> 跟着用户 datadir 走；配置模板按平台分别生成，不要写死 Windows 路径（Windows 用 <code>D:/...</code>，YAML 里单引号包住反斜杠路径）。</li>
+<li><code>chmod +x mnemon</code>，运行 one-shot server 的系统用户对所有用户 datadir 下的 <code>mnemon/</code> 有读写权限。</li>
+</ul>
+</li>
+<li><strong>持久化</strong>：用户 datadir 本来就要持久化，<code>mnemon/</code> 在它下面，跟着一起挂<strong>持久卷</strong>、一起备份（runtime/、documents/、data/*/mnemon.db、state/）。如果 datadir 在网络文件系统（NFS 等）上，文件锁和 SQLite WAL 都可能不可靠，要先确认存储类型 <strong>[待验证]</strong>。</li>
+<li><strong>进程退出</strong>：one-shot server 正常退出时会取消未完成的后台任务、关闭 SQLite。Harness 不要用 <code>kill -9</code> 结束它，否则可能留下锁文件和未合并的 WAL。</li>
+<li><strong>Embedding 连通性</strong>：从部署机 <code>curl</code> 一下 embedding endpoint；用一个测试用户跑一轮 <code>mnemon_status</code>，确认 CLI 和 embedding 都正常。</li>
+<li><strong>灰度</strong>：先给少数用户开启，观察几天的指标：单轮延迟增量、后台 token 占比、限流重试次数、写入成功率、<code>embedded:false</code> 的比例、每个用户的磁盘占用；然后再全量。</li>
+</ol>
+<h3>阶段 7：运维和升级</h3>
+<ul>
+<li><strong>升级顺序</strong>：先在当前 DSH 上升级 dsh-mnemon → 再升级 DSH → 再升级一次 dsh-mnemon（官方要求的顺序）。每次都先在 Windows 用阶段 3、4 的验收清单跑一遍。</li>
+<li>one-shot 模式下每轮都是新进程，升级后不存在&quot;忘了重启&quot;的问题；但要保证升级期间没有正在跑的 server 用到半新半旧的插件目录。</li>
+<li>卸载插件不会删数据；改数据目录（<code>MNEMON_DATA_DIR</code> 的拼法）<strong>不会迁移旧数据</strong>，换目录之前先手动迁移。</li>
+<li>监控：每个用户 <code>mnemon.db</code> 的大小、<code>oplog</code>、<code>gc</code> 情况；Documents 接近 10 MiB 时会触发冷归档。</li>
+<li>换 embedding 模型：要对<strong>所有用户</strong>的 Space 跑一遍重新嵌入，做成批处理任务。</li>
+</ul>
+<h3>风险清单</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>风险</th>
+<th>后果</th>
+<th>对策</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Mnemon 根目录放进了 session 子目录</td>
+<td>每个会话一份记忆，跨会话记不住</td>
+<td><code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>，和 sessions 平级</td>
+</tr>
+<tr>
+<td>one-shot server 下 idle review 不执行</td>
+<td>没有自动沉淀，只剩主 agent 主动写入</td>
+<td>第一期接受；第二期按 5.5 评估延迟退出</td>
+</tr>
+<tr>
+<td>同一用户多会话并发写</td>
+<td>锁超时，写入失败</td>
+<td>压测；必要时 Harness 按用户串行化写入较多的会话</td>
+</tr>
+<tr>
+<td>后台 worker 和主对话共享额度</td>
+<td>主对话被限流、单轮变慢</td>
+<td><code>taskAgentModel: fixed</code> 便宜模型；整轮超时；代理侧区分后台请求</td>
+</tr>
+<tr>
+<td>每轮重新 spawn CLI 和打开 SQLite</td>
+<td>单轮延迟增加</td>
+<td>阶段 4.5 量化；超标再考虑常驻 server</td>
+</tr>
+<tr>
+<td>离线依赖不全 / 平台不一致</td>
+<td>安装失败或运行时找不到模块</td>
+<td>内网仓库 + 固定版本 + SHA 校验</td>
+</tr>
+<tr>
+<td>开发和生产用的 embedding 模型不同</td>
+<td>召回失真，数据没法迁移</td>
+<td>统一模型，换模型时重新 embed</td>
+</tr>
+<tr>
+<td>embedding 服务故障</td>
+<td>新写入的记忆召回不到</td>
+<td>监控 <code>embedded:false</code> 比例，恢复后补算</td>
+</tr>
+<tr>
+<td>datadir 在网络文件系统上</td>
+<td>文件锁、SQLite WAL 不可靠</td>
+<td>部署前确认存储类型</td>
+</tr>
+<tr>
+<td>使用 DSH alpha 版本</td>
+<td>未经验证的组合</td>
+<td>固定 0.2.2-rc.5</td>
+</tr>
+</tbody></table></div>
+
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>
+const dark = document.documentElement.dataset.theme === 'dark' ||
+  (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'default', securityLevel: 'loose',
+  sequence: { useMaxWidth: false, wrap: true, actorMargin: 40, messageMargin: 28 },
+  flowchart: { useMaxWidth: true }, er: { useMaxWidth: true } });
+</script>
+</body>
+</html>
