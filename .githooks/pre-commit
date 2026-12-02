@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Repo-local pre-commit for shared-docs: run every global check from ~/.git-hooks,
+# but allow files up to 50 MB, because this repo mirrors offline install packages.
+# GitHub warns above 50 MB and rejects files at 100 MB.
+set -euo pipefail
+
+GLOBAL_DIR="$HOME/.git-hooks"
+MAX_FILE_SIZE=52428800
+
+# The global hook execs this file when it exists, so run a copy without that
+# hand-off, pinned to the global config, with only the size limit replaced.
+script=$(sed \
+  -e "s|^CONFIG=.*|CONFIG=\"$GLOBAL_DIR/hooks.conf\"|" \
+  -e '/^LOCAL_HOOK=/,/^fi$/d' \
+  -e "s|^MAX_SIZE=.*|MAX_SIZE=$MAX_FILE_SIZE|" \
+  "$GLOBAL_DIR/pre-commit")
+
+# Fail closed if the global hook changed shape and a rewrite no longer applies.
+if ! grep -q "^CONFIG=\"$GLOBAL_DIR/hooks.conf\"$" <<<"$script" \
+  || grep -q '^LOCAL_HOOK=' <<<"$script" \
+  || ! grep -q "^MAX_SIZE=$MAX_FILE_SIZE$" <<<"$script"; then
+  echo "❌ shared-docs pre-commit: cannot adapt $GLOBAL_DIR/pre-commit; update .githooks/pre-commit" >&2
+  exit 1
+fi
+
+exec bash -c "$script" pre-commit
