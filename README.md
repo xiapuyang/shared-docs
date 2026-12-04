@@ -70,8 +70,7 @@ To upgrade later, run `skillshare upgrade`; it fetches the new release from GitH
 
 ## claude-code-win
 
-Claude Code 2.1.336 on Windows x64 for a GitHub-only network, talking to a local vLLM (OpenAI API only) through a LiteLLM proxy. It uses no PowerShell and needs no admin. Components install independently: a component is reinstalled only when its file hash changes. Large files live in GitHub Releases, not in git. Claude Code, Git, ripgrep, and Python download straight from their official releases.
+Offline install set for Claude Code 2.1.336 on Windows x64, talking to a local vLLM (OpenAI API only) through a LiteLLM proxy. It uses no PowerShell and needs no admin. Every file is in one release: download all 7 into one folder and run `setup.cmd`. Components install independently: a component is reinstalled only when its SHA256 changes.
 
-- [README.md](claude-code-win/README.md) — install, vLLM tool-calling requirements, and per-component updates (Chinese)
-- [claude-code-win-kit](https://github.com/xiapuyang/shared-docs/releases/tag/claude-code-win-kit) — `setup.cmd`, launchers, config templates, `sources.txt`, `checksums.txt`; download only `setup.cmd` and run it
-- [litellm-win-1.108.14](https://github.com/xiapuyang/shared-docs/releases/tag/litellm-win-1.108.14) — 117 hash-pinned wheels for `litellm[proxy]==1.108.14` on CPython 3.12 Windows x64
+- [claude-code-win-2.1.336 release](https://github.com/xiapuyang/shared-docs/releases/tag/claude-code-win-2.1.336) — `setup.cmd`, `claude-code-win-kit.zip`, Claude Code, PortableGit, ripgrep, Python 3.12, and the LiteLLM 1.108.14 wheels zip
+- [README.md](claude-code-win/README.md) — install, vLLM tool-calling requirements, and updates (Chinese)
