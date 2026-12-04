@@ -1008,7 +1008,7 @@ mnemon --version
 </tbody></table></div>
 <p>CLI <strong>没有&quot;纯语义&quot;开关</strong>：嵌入服务可达时自动用向量，不可达时<strong>不报错</strong>，直接退回非向量结果。所以要靠 <code>embed --status</code> 的 <code>embedding_available</code> 字段来监控向量检索是否在工作。</p>
 <h3>8.7 集成验证用例</h3>
-<p>接入 dsh-mnemon 后，用下面的用例确认四件事：原有工程没被破坏、记忆主链路可用、按用户隔离、异常时能降级。"实测"一列是 2026-12-04 在参考实现 dsh-jsonrpc-agent（dsh 0.2.0-rc.2 + dsh-mnemon 0.5.58 + mnemon 0.2.15）上的结果；Harness 按同样步骤，换成自己的启动命令和用户数据目录即可。</p>
+<p>接入 dsh-mnemon 后，用下面的用例确认五件事：原有工程没被破坏、记忆主链路可用、按用户隔离、异常时能降级、Project Documents 可用。"实测"一列是 2026-12-04 在参考实现 dsh-jsonrpc-agent（dsh 0.2.0-rc.2 + dsh-mnemon 0.5.58 + mnemon 0.2.15）上的结果；Harness 按同样步骤，换成自己的启动命令和用户数据目录即可。</p>
 <p>约定：</p>
 <ul>
 <li><code>D=&lt;用户datadir&gt;/mnemon</code>，即插件配置里的 <code>dataDir</code>；<code>S</code> 是本轮的 <code>session.v4.jsonl</code>（<code>$DSH_HOME/sessions/&lt;工作区&gt;/&lt;session&gt;/</code>）。</li>
@@ -1182,6 +1182,84 @@ mnemon --version
 </tr>
 </tbody>
 </table></div>
+<p><strong>E. Project Documents</strong></p>
+<p>V21–V23 要先把测试配置里的 <code>documents.limitBytes</code> 调到 1500，好用两三篇小文档触发超容量；Harness 每次运行都会生成配置，只在测试用户的配置里改这一项即可。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>步骤</th>
+<th>通过标准</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V17</td>
+<td>新建文档</td>
+<td>"把下面内容整理成一篇项目文档保存，标题《Falcon 部署手册》：1. 构建镜像 falcon:2.3；2. 先灰度 10% 节点…；3. 出问题执行 falconctl rollback --to 2.2"</td>
+<td><code>$D/documents/index.json</code> 有这一条，<code>status</code> 是 <code>active</code>；<code>$D/documents/active/&lt;slug&gt;-&lt;id前8位&gt;.md</code> 存在</td>
+<td>通过。这次模型调的是 <code>mnemon_document_create</code>，没用 <code>document_manage</code>；两个工具都能写入</td>
+</tr>
+<tr>
+<td>V18</td>
+<td>跨进程搜索</td>
+<td>新进程问"Falcon 出问题怎么回滚？"</td>
+<td>回答 <code>falconctl rollback --to 2.2</code>；<code>S</code> 里有 <code>mnemon_document_search</code></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V19</td>
+<td>更新</td>
+<td>"更新项目文档《Falcon 部署手册》：灰度比例从 10% 改成 20%"</td>
+<td>id 不变，<code>revision</code> 加 1，正文里变成 20%</td>
+<td>通过（<code>document_manage</code> 的 <code>update</code>）</td>
+</tr>
+<tr>
+<td>V20</td>
+<td>手动归档</td>
+<td>"把项目文档《Falcon 部署手册》归档"</td>
+<td><code>status</code> 变成 <code>archived</code>，文件移到 <code>archived/</code>；之后 <code>document_search</code> 搜不到它</td>
+<td>通过。没有 Space 时不会写冷引用（<code>memoryBodyIds: []</code>），归档后的内容<strong>再也召回不到</strong></td>
+</tr>
+<tr>
+<td>V21</td>
+<td>超容量，没有 Space</td>
+<td>连续新建两篇约 750 B 的文档</td>
+<td>较旧的一篇被自动移到 <code>archived/</code>，新文档写入成功</td>
+<td>通过；和 V20 一样，不写冷引用</td>
+</tr>
+<tr>
+<td>V22</td>
+<td>超容量，有合适的 Space</td>
+<td>先建一个 Space（"project-docs-archive：项目文档、部署手册、迁移方案等长文档的冷归档索引"），再写到超容量</td>
+<td>最久没被访问的文档被归档；它的 <code>memoryBodyIds</code> 指向这个 Space；Space 里多一条 <code>Document: &lt;标题&gt; … Document ID … Cold path …</code> 冷引用；新进程问被归档文档的内容，能经 <code>mnemon_recall</code> 答出来</td>
+<td>通过（归档的是 Heron，因为 Falcon 刚被搜索过，访问时间更新）</td>
+</tr>
+<tr>
+<td>V23</td>
+<td>超容量，只有不相关的 Space</td>
+<td>只有一个主题无关的 Space（如自动生成的 "Release Train Facts"）时，写到超容量</td>
+<td>archive planner 判断不适合，拒绝归档；<strong>新文档写入失败</strong>，模型拿到 <code>Declined to archive …</code> 错误；已有文档不受影响</td>
+<td>通过（确认了这个行为）</td>
+</tr>
+<tr>
+<td>V24</td>
+<td>用户隔离</td>
+<td>用 userB 的 dataDir 问"Falcon 出问题怎么回滚？"</td>
+<td>查不到</td>
+<td>通过</td>
+</tr>
+</tbody>
+</table></div>
+<p>从 E 组得出的结论：</p>
+<ul>
+<li><strong>每个用户要预建一个归档 Space。</strong> 超容量时，归档能不能成功取决于有没有"主题合适"的 Space：没有 Space，会直接归档但不留冷引用，内容实际上丢失了召回入口（V21）；只有不相关的 Space，新文档直接写不进去（V23）。建议 Harness 初始化用户时，就建好一个描述为"项目长文档冷归档索引"的 Space。</li>
+<li><strong>冷引用里的路径不对。</strong> 冷引用写的 <code>Cold path</code> 是 <code>.mnemon/documents/archived/…</code>，即使配了 <code>storageScope: custom</code>，文件实际也在 <code>$D/documents/archived/</code>。只影响模型看到的文字，不影响召回。</li>
+<li><strong>文档搜索没有语义。</strong> 搜索只做字面二元组匹配（见第 6 节），搜"上线"找不到写成"部署"的文档。验收时问题要用文档里的原词。</li>
+<li><strong>没覆盖 idle review 自动沉淀文档。</strong> 本配置里 <code>idleReview.enabled: false</code>，idle review 调用 <code>mnemon_document_create</code> 的路径没有测。</li>
+</ul>
 <p>查 session 日志：</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="va">S</span><span class="op">=</span><span class="va">$(</span><span class="fu">ls</span> <span class="at">-t</span> <span class="st">&quot;</span><span class="va">$DSH_HOME</span><span class="st">&quot;</span>/sessions/<span class="pp">*</span>/<span class="pp">*</span>/session.v4.jsonl <span class="kw">|</span> <span class="fu">head</span> <span class="at">-1</span><span class="va">)</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">grep</span> <span class="at">-c</span> <span class="st">&#39;&quot;form&quot;:&quot;memory-snapshot&quot;&#39;</span> <span class="st">&quot;</span><span class="va">$S</span><span class="st">&quot;</span>   <span class="co"># V06：≥ 1</span></span>
