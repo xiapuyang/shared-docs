@@ -1,0 +1,39 @@
+{
+  "id": "mnemon",
+  "version": "0.5.58",
+  "description": "dsh-mnemon memory (runtime memory, project documents, memory spaces) on the trimmed SDK runtime",
+  "enabled": true,
+  "bundle": {
+    "package": "dsh-mnemon",
+    "configTarget": "mnemon",
+    "isolate": ["settings", "commands", "subagents"],
+    "hostRows": [
+      { "id": "mnemon-host-commands", "name": "@deepseek-ai/dsh-commands" },
+      { "id": "mnemon-host-subagent", "name": "@deepseek-ai/dsh-subagent" },
+      { "id": "mnemon-host-subagent-spawn", "name": "@deepseek-ai/dsh-subagent-spawn-in-process", "config": { "providerName": "spawn" } }
+    ]
+  },
+  "config": {
+    "storageScope": "custom",
+    "dataDir": "${MNEMON_DATA_DIR:-${DSH_AGENT_ROOT}/.mnemon-data}",
+    "cliPath": "${MNEMON_CLI_PATH:-mnemon}",
+    "timeoutMs": 10000,
+    "defaultRecallLimit": 10,
+    "writeEnabled": true,
+    "confirmWrites": false,
+    "recallMode": "guided",
+    "writebackMode": "guided",
+    "routingGuidance": true,
+    "taskAgentModel": { "mode": "inherit", "followConversation": true },
+    "idleReview": { "enabled": false },
+    "runtimeMemory": { "userLimitBytes": 4096, "memoryLimitBytes": 10240 },
+    "documents": { "limitBytes": 10485760 },
+    "embedding": {
+      "enabled": false,
+      "endpoint": "${MNEMON_EMBED_ENDPOINT:-http://localhost:11434}",
+      "model": "${MNEMON_EMBED_MODEL:-nomic-embed-text}",
+      "protocol": "auto",
+      "apiKeyEnv": "MNEMON_EMBED_API_KEY"
+    }
+  }
+}
