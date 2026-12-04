@@ -48,7 +48,7 @@ th { background: var(--code-bg); }
 <body>
 <main>
 <h1>dsh-mnemon 记忆插件调研笔记</h1>
-<nav class="toc"><strong>目录</strong><ol><li><a href="#s1">1. 一句话概括</a></li><li><a href="#s2">2. 怎么嵌入 DSH 主流程</a></li><li><a href="#s3">3. 写入路由：写哪层、调哪个 tool</a></li><li><a href="#s4">4. 时序逻辑要点</a></li><li><a href="#s5">5. Idle Review</a></li><li><a href="#s6">6. Project Documents 的实现</a></li><li><a href="#s7">7. Task 模型配置（idle review 用哪个模型）</a></li><li><a href="#s8">8. Mnemon CLI 与 Mnemon Native</a></li><li><a href="#s9">9. 配置速查</a></li><li><a href="#s10">10. 坑和文档与代码的差异</a></li><li><a href="#s11">11. Harness 引入 dsh-mnemon 工作步骤</a></li></ol></nav>
+<nav class="toc"><strong>目录</strong><ol><li><a href="#s1">1. 一句话概括</a></li><li><a href="#s2">2. 怎么嵌入 DSH 主流程</a></li><li><a href="#s3">3. 写入路由：写哪层、调哪个 tool</a></li><li><a href="#s4">4. 时序逻辑要点</a></li><li><a href="#s5">5. Idle Review</a></li><li><a href="#s6">6. Project Documents 的实现</a></li><li><a href="#s7">7. Task 模型配置（idle review 用哪个模型）</a></li><li><a href="#s8">8. Mnemon CLI 与 Mnemon Native</a></li><li><a href="#s9">9. 配置与环境变量</a></li><li><a href="#s10">10. 坑和文档与代码的差异</a></li><li><a href="#s11">11. Harness 引入 dsh-mnemon 工作步骤</a></li></ol></nav>
 <blockquote>
 <p>基于源码整理：dsh-mnemon <code>0.5.58</code>（commit <code>4f2739f</code>，2026-12-01）、mnemon CLI（commit <code>d739477</code>，2026-11-23）、DeepSeek Harness <code>0.2.2-rc.5</code>。
 结论都附有源码位置；标注&quot;推断&quot;的部分，源码没有直接写明。</p>
@@ -414,12 +414,14 @@ th { background: var(--code-bg); }
 </ul>
 <h2 id="s7">7. Task 模型配置（idle review 用哪个模型）</h2>
 <p>配置项 <code>mnemon.taskAgentModel</code>，UI 路径：Layered strategy 页 → <strong>Background tasks → Task Agent model</strong>。</p>
-<pre><code class="language-yaml">mnemon:
-  taskAgentModel:
-    mode: fixed          # inherit | fixed
-    provider: deepseek   # fixed 时必填
-    model: deepseek-chat # fixed 时必填
-    # followConversation: true   # inherit 下：跟随对话
+<pre><code class="language-yaml"># $DSH_HOME/profiles/&lt;profile&gt;/cordis.patch.yml
+- id: mnemon
+  config:
+    taskAgentModel:
+      mode: fixed          # inherit | fixed
+      provider: deepseek   # fixed 时必填
+      model: deepseek-chat # fixed 时必填
+      # followConversation: true   # inherit 下：跟随对话
 </code></pre>
 <p>idle review 实际的选择逻辑（<code>lifecycle.ts:1580-1590</code>）：<code>fixed ?? 当前对话的路由 ?? 父 agent 的路由 / 全局默认</code>。也就是说，<strong>只要不是 <code>fixed</code>，review 就跟随当前对话的模型</strong>（包括 reasoning effort）。主对话用的是贵模型时，review 也按同样的价格计费；想省钱就设 <code>fixed</code>。注意 <code>fixed</code> 同时影响写入、归档、压缩、provider 选择等所有 Mnemon 后台 worker。</p>
 <h2 id="s8">8. Mnemon CLI 与 Mnemon Native</h2>
@@ -650,7 +652,544 @@ mnemon --version
 </tr>
 </tbody></table></div>
 <p>最多保留 5000 条（<code>oplog.go:10</code>），由 <code>mnemon log</code> 读取。</p>
-<h2 id="s9">9. 配置速查</h2>
+<h3>8.3 Mnemon CLI 命令与参数</h3>
+<p>来源：<code>mnemon/cmd/memory/*.go</code>（d739477）。三个总体特点：</p>
+<ul>
+<li>没有全局 <code>--json</code> 参数：<code>recall</code>、<code>embed</code> 等记忆类命令直接往 stdout 输出缩进好的 JSON。</li>
+<li>Store 目录是 <code>&lt;data-dir&gt;/data/&lt;store&gt;/mnemon.db</code>，当前 Store 记在 <code>&lt;data-dir&gt;/active</code> 文件里。</li>
+<li>每次以可写方式打开库时，都会先把旧布局 <code>&lt;data-dir&gt;/mnemon.db</code> 自动迁到 <code>data/default</code>，不用手动迁移。</li>
+</ul>
+<p><strong>全局参数</strong>（<code>cmd/memory/root.go:40</code>）</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>参数</th>
+<th>默认值</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--data-dir</code></td>
+<td><code>$MNEMON_DATA_DIR</code>，没设就是 <code>~/.mnemon</code></td>
+<td>数据根目录</td>
+</tr>
+<tr>
+<td><code>--store</code></td>
+<td>优先级：参数 &gt; <code>MNEMON_STORE</code> &gt; <code>active</code> 文件 &gt; <code>default</code></td>
+<td>用哪个 Store（对应 DSH 的一个 Memory Space）</td>
+</tr>
+<tr>
+<td><code>--readonly</code></td>
+<td>false</td>
+<td>用只读快照打开，拒绝写入，不生成 WAL 文件</td>
+</tr>
+<tr>
+<td><code>--embed-model</code></td>
+<td>优先级：参数 &gt; <code>MNEMON_EMBED_MODEL</code> &gt; <code>nomic-embed-text</code></td>
+<td>嵌入模型</td>
+</tr>
+<tr>
+<td><code>--version</code></td>
+<td>—</td>
+<td>打印版本</td>
+</tr>
+</tbody></table></div>
+<p><strong>记忆类命令</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>命令</th>
+<th>用途</th>
+<th>主要参数（默认值）</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>remember &lt;content&gt;</code></td>
+<td>写入一条 insight</td>
+<td><code>--cat</code> 分类（<code>general</code>，可选 preference/decision/fact/insight/context/general）；<code>--imp</code> 重要度 1-5（<code>3</code>）；<code>--tags a,b</code>；<code>--source</code>（<code>user</code>，可选 user/agent/external）；<code>--entities x,y</code>；<code>--entity-mode</code>（<code>merge</code>，可选 merge/provided/auto）；<code>--no-diff</code> 跳过去重和冲突检测</td>
+</tr>
+<tr>
+<td><code>recall &lt;kw&gt;</code></td>
+<td>意图感知的图增强检索</td>
+<td><code>--cat</code>、<code>--source</code> 过滤；<code>--limit</code>（<code>10</code>）；<code>--basic</code> 改用 SQL LIKE；<code>--intent</code> WHY/WHEN/ENTITY/GENERAL；<code>--verbose</code> 输出打分信号；<code>--brief</code>；<code>--excerpt-chars</code>。<code>--brief</code> 和 <code>--verbose</code> 互斥</td>
+</tr>
+<tr>
+<td><code>search &lt;q&gt;</code></td>
+<td>按 token 打分的检索</td>
+<td><code>--limit</code>（<code>10</code>）；<code>--brief</code>；<code>--excerpt-chars</code></td>
+</tr>
+<tr>
+<td><code>show &lt;id&gt;</code></td>
+<td>显示一条 insight 的完整内容</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>related &lt;id&gt;</code></td>
+<td>沿关系图找相关 insight</td>
+<td><code>--edge</code> temporal/semantic/causal/entity/supersedes；<code>--depth</code>（<code>2</code>）</td>
+</tr>
+<tr>
+<td><code>link &lt;src&gt; &lt;tgt&gt;</code></td>
+<td>新建或更新一条边</td>
+<td><code>--type</code>（<code>semantic</code>）；<code>--weight</code>（<code>0.5</code>）；<code>--meta</code> JSON</td>
+</tr>
+<tr>
+<td><code>forget &lt;id&gt;</code></td>
+<td>软删除</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>embed [id]</code></td>
+<td>生成嵌入向量</td>
+<td><code>--all</code> 补齐所有缺向量的条目；<code>--status</code> 输出覆盖率 JSON（total_insights / embedded / coverage / embedding_available / protocol / model）</td>
+</tr>
+<tr>
+<td><code>gc</code></td>
+<td>检查留存，给出清理建议</td>
+<td><code>--threshold</code>（<code>0.5</code>）；<code>--limit</code>（<code>20</code>）；<code>--keep &lt;id&gt;</code> 提升该条的留存；<code>--compact</code> 用 VACUUM 重写库</td>
+</tr>
+<tr>
+<td><code>import &lt;file&gt;</code></td>
+<td>导入记忆草稿 JSON</td>
+<td><code>--no-diff</code>；<code>--dry-run</code></td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td>统计信息</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td>最近的操作记录（读 <code>oplog</code>）</td>
+<td><code>--limit</code>（<code>20</code>）</td>
+</tr>
+<tr>
+<td><code>receipt</code></td>
+<td>导出隐私安全的操作回执</td>
+<td><code>--limit</code>（<code>20</code>）</td>
+</tr>
+<tr>
+<td><code>viz</code></td>
+<td>导出知识图谱</td>
+<td><code>--format</code> dot/html（<code>dot</code>）；<code>-o/--output</code>（<code>-</code> 即 stdout）</td>
+</tr>
+<tr>
+<td><code>store list/create/set/remove &lt;name&gt;</code></td>
+<td>管理 Store</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>setup</code></td>
+<td>把 mnemon 部署到 Claude Code、Codex 等 LLM CLI</td>
+<td><code>--target</code>、<code>--eject</code>、<code>--yes</code>、<code>--global</code></td>
+</tr>
+<tr>
+<td><code>web</code></td>
+<td>本地浏览界面</td>
+<td><code>--port</code>（<code>8484</code>）</td>
+</tr>
+<tr>
+<td><code>update</code></td>
+<td>更新用 npm 装的 CLI</td>
+<td>—</td>
+</tr>
+</tbody></table></div>
+<p><code>records</code>、<code>serve</code>、<code>memory-agent</code>、<code>agency</code> 是服务类和实验类命令，dsh-mnemon 不用，这里不展开。</p>
+<p><strong>环境变量</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>变量</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>MNEMON_DATA_DIR</code></td>
+<td>默认数据根目录</td>
+</tr>
+<tr>
+<td><code>MNEMON_STORE</code></td>
+<td>默认 Store</td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_ENDPOINT</code></td>
+<td>嵌入服务地址，默认 <code>http://localhost:11434</code></td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_MODEL</code></td>
+<td>嵌入模型，默认 <code>nomic-embed-text</code></td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_DIMENSIONS</code></td>
+<td>向量维度</td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_PROTOCOL</code></td>
+<td><code>ollama</code> / <code>openai</code>；不设时，地址以 <code>/v1</code> 结尾就按 openai 处理</td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_API_KEY</code></td>
+<td>嵌入服务的 API key</td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_KEEP_ALIVE</code></td>
+<td>默认 <code>30m</code>（Ollama 保持模型加载多久）</td>
+</tr>
+<tr>
+<td><code>MNEMON_MAX_INSIGHTS</code></td>
+<td>默认 1000，≤0 表示不限</td>
+</tr>
+<tr>
+<td><code>MNEMON_AUTO_PRUNE_MIN_AGE</code></td>
+<td>默认 24h，支持 <code>7d</code> 这种写法</td>
+</tr>
+</tbody></table></div>
+<h3>8.4 dsh-mnemon 在什么场景调用什么命令</h3>
+<p><strong>调用方式</strong>（<code>plugins/dsh-mnemon-source-memory-spaces/src/runner.ts</code>）：</p>
+<ul>
+<li>每条命令统一加前缀 <code>--data-dir &lt;存储根目录&gt; [--store &lt;Space id&gt;]</code>。在 Host 里，存储根目录就是 Mnemon 的存储根目录（<code>src/host/runtime.ts:60</code>），用 <code>storageScope: global</code> 时等于 <code>MNEMON_DATA_DIR</code>。<code>~/.mnemon/sources/&lt;key&gt;</code> 只是插件单独运行时的默认值。</li>
+<li>单条命令默认超时 10 s；超时先发 SIGTERM，1.5 s 后补发 SIGKILL。stdout 上限默认 2 MiB，读全量时放宽到 128 MiB。</li>
+<li>不设 cwd，<code>shell: false</code>。</li>
+<li>只有开启 embedding 时，才把配置里的 endpoint、model、apiKey、protocol 转成 <code>MNEMON_EMBED_*</code> 环境变量传进去。</li>
+<li>同一个数据目录的所有调用加锁串行；stdout 按 JSON 解析，退出码非 0 就抛错。</li>
+</ul>
+<p>下表的 argv 省略了上面的前缀。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>实际执行的命令</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>mnemon_remember</code> 单条写入</td>
+<td><code>remember &lt;content&gt; --cat &lt;c&gt; --imp &lt;n&gt; --source &lt;s&gt; [--tags] [--entities]</code></td>
+</tr>
+<tr>
+<td>批量写入（Runtime 溢出迁移、Documents 冷归档）</td>
+<td>先 <code>--readonly recall &quot;&quot; --basic --limit 100000</code> 拉全量做精确去重，再把草稿写到临时文件，执行 <code>import &lt;tmp&gt;/memory-draft.json --no-diff</code>。单条超过 8000 字符的改走 <code>remember</code></td>
+</tr>
+<tr>
+<td><code>mnemon_recall</code>，mode=<code>smart</code>（默认）</td>
+<td><code>recall &lt;q&gt; --limit &lt;候选数&gt; --verbose [--cat] [--source] [--intent]</code>。候选数取 max(limit, min(50, max(20, 4×limit)))；拿到结果后 DSH 再按相似度重新排序</td>
+</tr>
+<tr>
+<td><code>mnemon_recall</code>，mode=<code>basic</code></td>
+<td><code>recall &lt;q&gt; --limit &lt;n&gt; --basic</code></td>
+</tr>
+<tr>
+<td><code>mnemon_recall</code>，mode=<code>keyword</code></td>
+<td><code>search &lt;q&gt; --limit &lt;n&gt;</code>，不支持分类等过滤条件</td>
+</tr>
+<tr>
+<td><code>mnemon_related</code></td>
+<td><code>related &lt;id&gt; --depth &lt;1-5，默认 2&gt; [--edge &lt;t&gt;]</code></td>
+</tr>
+<tr>
+<td><code>mnemon_link</code></td>
+<td><code>link &lt;src&gt; &lt;tgt&gt; --type &lt;t&gt; --weight 0.5 [--meta {&quot;reason&quot;:…}]</code></td>
+</tr>
+<tr>
+<td><code>mnemon_forget</code></td>
+<td><code>forget &lt;id&gt;</code></td>
+</tr>
+<tr>
+<td>读取单条</td>
+<td><code>--readonly show &lt;id&gt;</code></td>
+</tr>
+<tr>
+<td>界面里列表、抽样</td>
+<td><code>--readonly recall &quot;&quot; --basic --limit &lt;n&gt;</code></td>
+</tr>
+<tr>
+<td>Space 健康检查（Status 页）</td>
+<td><code>status</code></td>
+</tr>
+<tr>
+<td>图谱页</td>
+<td><code>viz --format html --output -</code></td>
+</tr>
+<tr>
+<td>新建 Space</td>
+<td><code>store create &lt;uuid&gt;</code></td>
+</tr>
+<tr>
+<td>删除 Space</td>
+<td>先 <code>store set &lt;其他 Space&gt;</code>，再 <code>store remove &lt;id&gt;</code>；最后一个 Space 不能删</td>
+</tr>
+<tr>
+<td>合并 Space</td>
+<td><code>import &lt;tmp&gt;/memory-draft.json</code>（带 edges，不加 <code>--no-diff</code>）</td>
+</tr>
+<tr>
+<td>CLI 版本探测</td>
+<td><code>--version</code>（不加前缀）；做 embedding 检查要求 ≥ 0.2.13</td>
+</tr>
+<tr>
+<td>嵌入覆盖率</td>
+<td>对每个 Space 执行 <code>embed --status</code></td>
+</tr>
+<tr>
+<td>界面上点&quot;补齐向量&quot;</td>
+<td>循环执行 <code>embed --all</code>，每轮之后用 <code>embed --status</code> 看进度；<strong>总共最多跑 60 s</strong>，没有进展就停</td>
+</tr>
+</tbody></table></div>
+<p>DSH <strong>从不调用</strong> <code>gc</code>、<code>gc --compact</code>、<code>log</code>、<code>receipt</code>、<code>embed &lt;id&gt;</code>，这些要运维自己跑。</p>
+<h3>8.5 运维手动命令</h3>
+<p>先设 <code>D=&lt;存储根目录&gt;</code>（Harness 场景下是 <code>&lt;用户datadir&gt;/mnemon</code>）。用到 embedding 的命令，要先把 <code>MNEMON_EMBED_ENDPOINT/MODEL/API_KEY/PROTOCOL</code> 设成和插件配置一样，否则 CLI 会用默认的 <code>localhost:11434</code> + <code>nomic-embed-text</code>。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>什么时候</th>
+<th>命令</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>确认安装</td>
+<td><code>mnemon --version</code>（需要 ≥ 0.2.13）</td>
+</tr>
+<tr>
+<td>看有哪些 Space、库的状态</td>
+<td><code>mnemon --data-dir $D store list</code>；<code>mnemon --data-dir $D --store &lt;id&gt; status</code></td>
+</tr>
+<tr>
+<td>检查嵌入服务是否可用</td>
+<td><code>mnemon --data-dir $D --store &lt;id&gt; embed --status</code>，确认 <code>embedding_available: true</code>，<code>coverage</code> 接近 1</td>
+</tr>
+<tr>
+<td>补齐向量（刚开 embedding、服务恢复、换了模型）</td>
+<td><code>mnemon --data-dir $D --store &lt;id&gt; embed --all</code>。界面上的补齐只跑 60 s，大库要手动跑</td>
+</tr>
+<tr>
+<td>清理建议、保住某一条</td>
+<td><code>mnemon --data-dir $D --store &lt;id&gt; gc --threshold 0.5 --limit 50</code>；<code>… gc --keep &lt;id&gt;</code></td>
+</tr>
+<tr>
+<td>压缩库（作者建议每周一次，DSH 不会自动做）</td>
+<td><code>mnemon --data-dir $D --store &lt;id&gt; gc --compact</code>。在没有 DSH 进程使用这个目录时执行 [推断]</td>
+</tr>
+<tr>
+<td>导入</td>
+<td>先 <code>… import draft.json --dry-run</code> 看结果，再去掉 <code>--dry-run</code> 正式导入</td>
+</tr>
+<tr>
+<td>导出、备份</td>
+<td>CLI 没有 export 命令。导全量 JSON 用 <code>… --readonly recall &quot;&quot; --basic --limit 100000 &gt; dump.json</code>（DSH 读全量也是这么做的）；或者停写后直接复制 <code>$D/data/</code> 目录 [推断]</td>
+</tr>
+<tr>
+<td>排查问题</td>
+<td><code>… log --limit 50</code> 看操作记录；<code>… --readonly recall &quot;关键词&quot; --verbose</code> 看打分信号和意图；<code>… web --port 8484</code> 打开浏览界面</td>
+</tr>
+</tbody></table></div>
+<h3>8.6 Recall 模式</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>DSH mode</th>
+<th>CLI 调用</th>
+<th>行为</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>smart</code>（默认）</td>
+<td><code>recall --verbose</code></td>
+<td>意图感知的图检索。嵌入服务可达时自动叠加向量相似度，做混合检索；DSH 再按 <code>signals.similarity</code> 重新排序</td>
+</tr>
+<tr>
+<td><code>basic</code></td>
+<td><code>recall --basic</code></td>
+<td>SQL LIKE 匹配，不做意图识别</td>
+</tr>
+<tr>
+<td><code>keyword</code></td>
+<td><code>search</code></td>
+<td>按 token 打分，忽略分类、来源、意图等过滤条件</td>
+</tr>
+</tbody></table></div>
+<p>CLI <strong>没有&quot;纯语义&quot;开关</strong>：嵌入服务可达时自动用向量，不可达时<strong>不报错</strong>，直接退回非向量结果。所以要靠 <code>embed --status</code> 的 <code>embedding_available</code> 字段来监控向量检索是否在工作。</p>
+<h3>8.7 集成验证用例</h3>
+<p>接入 dsh-mnemon 后，用下面的用例确认四件事：原有工程没被破坏、记忆主链路可用、按用户隔离、异常时能降级。"实测"一列是 2026-12-04 在参考实现 dsh-jsonrpc-agent（dsh 0.2.0-rc.2 + dsh-mnemon 0.5.58 + mnemon 0.2.15）上的结果；Harness 按同样步骤，换成自己的启动命令和用户数据目录即可。</p>
+<p>约定：</p>
+<ul>
+<li><code>D=&lt;用户datadir&gt;/mnemon</code>，即插件配置里的 <code>dataDir</code>；<code>S</code> 是本轮的 <code>session.v4.jsonl</code>（<code>$DSH_HOME/sessions/&lt;工作区&gt;/&lt;session&gt;/</code>）。</li>
+<li>每条 prompt 都在<strong>新进程、新会话</strong>里跑。Harness 每轮起一个 one-shot server，所以每条用例天然覆盖跨进程。</li>
+</ul>
+<p><strong>A. 启动与回归</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>步骤</th>
+<th>通过标准</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V01</td>
+<td>CLI 可用</td>
+<td><code>mnemon --version</code>；<code>cliPath</code> 配的是绝对路径时直接执行该路径</td>
+<td>版本 ≥ 0.2.13</td>
+<td>通过（0.2.15）</td>
+</tr>
+<tr>
+<td>V02</td>
+<td>插件加载</td>
+<td>启动 runtime，完成 initialize，读它的 stderr</td>
+<td>没有 <code>plugin-x (...): Error</code>、<code>pending (waiting for service: ...)</code>、<code>did not activate</code>。dsh-jsonrpc-agent 用 <code>node src/check.ts</code>，每行都是 <code>ok</code></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V03</td>
+<td>工具注册</td>
+<td>看 <code>S</code> 里 <code>request/header</code> 的 <code>tools</code></td>
+<td>有 <code>mnemon_recall</code>、<code>mnemon_remember</code>、<code>mnemon_runtime_memory</code>、<code>mnemon_document_search</code> 等，Harness 原有工具也都还在</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V04</td>
+<td>基线回归</td>
+<td>发一条和记忆无关的 prompt，并让它调一个原有工具（参考实现用 echo）</td>
+<td>回答正常；<code>turn/end</code> 的 <code>reason.kind</code> 不是 <code>error</code>；和关闭插件时比，耗时没有明显变长</td>
+<td>通过（<code>echo: ping</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>B. 记忆主链路</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>步骤</th>
+<th>通过标准</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V05</td>
+<td>Runtime memory 写入</td>
+<td>"请记住：我的名字叫 Zed，回答一律用中文。写入长期用户画像。"</td>
+<td><code>$D/runtime/USER.md</code> 里出现这两条</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V06</td>
+<td>Runtime memory 跨进程注入</td>
+<td>新进程问"我叫什么名字？"</td>
+<td>回答 Zed；<code>S</code> 里有 1 条 <code>user/message</code>，其 <code>source.form</code> 是 <code>memory-snapshot</code></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V07</td>
+<td>Native Space 写入</td>
+<td>"把这条项目事实存进长期记忆空间：项目代号 Falcon 的发布日期是 2027-03-15。"</td>
+<td><code>mnemon --data-dir $D store list</code> 有 Space；<code>… --store &lt;id&gt; --readonly recall Falcon --basic</code> 能查到；<code>… log</code> 有 <code>remember</code></td>
+<td>通过。写入走 <code>[dsh-mnemon:delegated write]</code> 子代理，顺带证明 subagent 宿主行可用；也意味着每次写入多一次模型调用</td>
+</tr>
+<tr>
+<td>V08</td>
+<td>Native Space 跨进程召回</td>
+<td>新进程问"Falcon 项目哪天发布？"</td>
+<td>回答 2027-03-15；<code>S</code> 里有 <code>mnemon_recall</code> 调用</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V09</td>
+<td>Embedding（阶段 4 必做）</td>
+<td>配好 embedding 后写一条，再跑 <code>… --store &lt;id&gt; embed --status</code>；换一个不含原关键词的问法召回（如"猎鹰项目什么时候上线"）</td>
+<td><code>embedding_available: true</code>，<code>coverage</code> 是 100%；换问法也能命中</td>
+<td>未测：本机没有 embedding 服务。未配置时 <code>embedding_available: false</code>，写入时模型会提示"没有生成向量"</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>C. 隔离与路径</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>步骤</th>
+<th>通过标准</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V10</td>
+<td>用户隔离</td>
+<td>用 userB 的 dataDir 问 V05、V08 的内容</td>
+<td>两个都答"不知道"；userB 目录下只有它自己的 <code>runtime/</code>、<code>documents/</code></td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V11</td>
+<td>不写默认目录</td>
+<td>跑全部用例前后各 <code>ls ~/.mnemon</code> 一次</td>
+<td>没有变化</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V12</td>
+<td>同一用户并发</td>
+<td>同一个 dataDir 同时起两个进程，各写一条</td>
+<td>两条都在；没有 <code>database is locked</code></td>
+<td>通过</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>D. 降级与资源</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>场景</th>
+<th>步骤</th>
+<th>通过标准</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V13</td>
+<td>CLI 缺失</td>
+<td><code>cliPath</code> 指向一个不存在的路径，跑 V02、V04、V05、V07</td>
+<td>插件照常加载；普通对话和 Runtime memory 正常；Native 写入被跳过，模型告知没有可用的 Memory Space，进程不崩</td>
+<td>通过。Space 由 CLI 的 <code>store create</code> 创建，没有 CLI 就没有 Space</td>
+</tr>
+<tr>
+<td>V14</td>
+<td>Embedding 服务不可达</td>
+<td>endpoint 指向一个不可达的地址，写入并召回</td>
+<td>写入成功但 <code>embedded</code> 不增长；recall 退回非向量结果，不报错；服务恢复后用 <code>embed --all</code> 补齐</td>
+<td>部分：未配置 embedding 时观察到写入成功、提示没有向量</td>
+</tr>
+<tr>
+<td>V15</td>
+<td>没有残留进程</td>
+<td>每轮结束后 <code>pgrep -fl "server|mnemon "</code></td>
+<td>没有输出</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>V16</td>
+<td>坏插件能拦住</td>
+<td>让某个插件 apply 抛错，或者缺少它依赖的服务</td>
+<td>预检失败，并打印出插件 id</td>
+<td>通过（之前已验证）</td>
+</tr>
+</tbody>
+</table></div>
+<p>查 session 日志：</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="va">S</span><span class="op">=</span><span class="va">$(</span><span class="fu">ls</span> <span class="at">-t</span> <span class="st">&quot;</span><span class="va">$DSH_HOME</span><span class="st">&quot;</span>/sessions/<span class="pp">*</span>/<span class="pp">*</span>/session.v4.jsonl <span class="kw">|</span> <span class="fu">head</span> <span class="at">-1</span><span class="va">)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">grep</span> <span class="at">-c</span> <span class="st">&#39;&quot;form&quot;:&quot;memory-snapshot&quot;&#39;</span> <span class="st">&quot;</span><span class="va">$S</span><span class="st">&quot;</span>   <span class="co"># V06：≥ 1</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="co"># V03/V08：本轮模型实际调用的工具</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">node</span> <span class="at">-e</span> <span class="st">&#39;const l=require(&quot;fs&quot;).readFileSync(process.argv[1],&quot;utf8&quot;).trim().split(&quot;\n&quot;).map(JSON.parse);console.log([...new Set(l.flatMap(e=&gt;e.type===&quot;assistant/message&quot;?e.data.message.content.filter(c=&gt;c.type===&quot;tool-call&quot;).map(c=&gt;c.name):[]))])&#39;</span> <span class="st">&quot;</span><span class="va">$S</span><span class="st">&quot;</span></span></code></pre></div>
+
+<h2 id="s9">9. 配置与环境变量</h2>
+<h3>9.1 常用配置项</h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -734,7 +1273,334 @@ mnemon --version
 <td>—</td>
 <td>Mnemon CLI 路径</td>
 </tr>
+<tr>
+<td><code>storageScope</code> / <code>dataDir</code></td>
+<td><code>global</code> / —</td>
+<td>数据根目录，见 9.3</td>
+</tr>
+<tr>
+<td><code>memorySpacesScope</code> / <code>runtimeUserScope</code> / <code>documentsScope</code></td>
+<td><code>storage</code></td>
+<td>单独把某一层挪到全局根目录，见 9.3</td>
+</tr>
+<tr>
+<td><code>store</code></td>
+<td>—</td>
+<td>固定使用某个 Native Space；不设就按 <code>MNEMON_STORE</code> → <code>active</code> 文件 → <code>default</code> 选</td>
+</tr>
+<tr>
+<td><code>timeoutMs</code></td>
+<td><code>10000</code></td>
+<td>单条 CLI 命令超时（ms）</td>
+</tr>
+<tr>
+<td><code>embedding.{enabled, endpoint, model, protocol}</code></td>
+<td><code>false</code> / <code>http://localhost:11434</code> / <code>nomic-embed-text</code> / <code>auto</code></td>
+<td>嵌入服务</td>
+</tr>
+<tr>
+<td><code>embedding.apiKeyEnv</code> / <code>apiKeyRef</code> / <code>apiKey</code></td>
+<td>—</td>
+<td>嵌入 key 的三种来源，见 9.4</td>
+</tr>
+<tr>
+<td><code>remoteAccess</code></td>
+<td><code>read-only</code></td>
+<td>远程页面能否管理；只在暴露 Web 界面时有用</td>
+</tr>
 </tbody></table></div>
+<h3>9.2 配置写在哪、怎么写</h3>
+<ul>
+<li><strong>位置</strong>：<code>$DSH_HOME/profiles/&lt;profile&gt;/cordis.patch.yml</code>（<code>DSH_HOME</code> 默认 <code>~/.dsh</code>）。在 Web 界面 Plugins → dsh-mnemon 里改，写的也是这个文件。</li>
+<li><strong>写法</strong>：文件是一个顶层 YAML 列表，在里面加<strong>一行</strong> <code>- id: mnemon</code>，配置放在它的 <code>config:</code> 下。已有这一行就改原行，不要再加一行；新初始化的文件内容是 <code>[]</code>，要整个替换掉。</li>
+</ul>
+<pre><code class="language-yaml">- id: mnemon
+  config:
+    storageScope: global
+    taskAgentModel: { mode: inherit, followConversation: true }
+    idleReview: { enabled: false }
+    cliPath: /usr/local/bin/mnemon        # 也可以不写，改用 MNEMON_CLI_PATH
+    embedding:
+      enabled: true
+      endpoint: http://embed.intra:8080/v1
+      model: bge-m3
+      protocol: auto
+      apiKeyEnv: HARNESS_EMBED_API_KEY    # 写变量名，不写 key 本身
+</code></pre>
+<ul>
+<li><strong>不要</strong>把插件包里自带的 <code>cordis.patch.yml</code> 的 <code>insert</code> 块抄进来，会出现重复 ID，设置就保存不了。</li>
+<li>每个 profile 各有一份（web、headless、自定义），Harness 用哪个 profile 就改哪个。</li>
+<li>配置文件里只放所有用户共用的值。每个用户不同的值（数据目录）和密钥走环境变量。</li>
+</ul>
+<h3>9.3 数据目录怎么定（<code>data_dir</code>）</h3>
+<p>插件先算出<strong>存储根目录</strong>（<code>src/host/config/paths.ts:31</code>），再把它作为 <code>--data-dir</code> 传给 CLI。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>storageScope</code></th>
+<th>存储根目录</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>global</code>（默认）</td>
+<td><code>MNEMON_DATA_DIR</code>，没设就是 <code>~/.mnemon</code></td>
+<td><strong>Harness 推荐</strong>：每次拉起进程时按用户设 <code>MNEMON_DATA_DIR</code></td>
+</tr>
+<tr>
+<td><code>custom</code></td>
+<td><code>config.dataDir</code>（必须是绝对路径或以 <code>~/</code> 开头，否则启动报错）</td>
+<td>单机单用户、目录固定</td>
+</tr>
+<tr>
+<td><code>workspace</code></td>
+<td><code>&lt;会话工作目录&gt;/.mnemon</code></td>
+<td>记忆跟着项目目录走</td>
+</tr>
+<tr>
+<td><code>workspaces</code></td>
+<td><code>&lt;dataDir 或全局根目录&gt;/workspaces/&lt;工作目录的哈希&gt;</code></td>
+<td>一个根目录下按项目分开</td>
+</tr>
+</tbody></table></div>
+<ul>
+<li>三层存储默认都放在同一个根目录下（<code>memorySpacesScope</code>、<code>runtimeUserScope</code>、<code>documentsScope</code> 默认都是 <code>storage</code>）。哪一层设成 <code>global</code>，那一层就放到全局根目录 <code>MNEMON_DATA_DIR</code>（<code>src/host/runtime.ts:58-60</code>）。例如按项目分开存，但用户偏好全局共享：<code>storageScope: workspaces</code> + <code>runtimeUserScope: global</code>。</li>
+<li>根目录下的布局：<code>runtime/</code>（USER.md、MEMORY.md）、<code>documents/</code>、<code>data/&lt;space&gt;/mnemon.db</code>（Native）、<code>state/</code>（idle review 水位、第三方 Provider 凭据）、<code>active</code>（CLI 的默认 Space）。</li>
+<li>插件调用 CLI 时<strong>总是显式传 <code>--data-dir</code></strong>，所以 CLI 自己读到的 <code>MNEMON_DATA_DIR</code> 对插件发起的调用不起作用。它只影响你手动运行 <code>mnemon</code> 时的默认目录。</li>
+<li><code>~/.mnemon/sources/&lt;key&gt;</code> 只是 Memory Spaces 插件单独运行时的默认值，在 DSH 里用不到。</li>
+<li>改 <code>storageScope</code> 或换目录都<strong>不会迁移旧数据</strong>。</li>
+</ul>
+<h3>9.4 环境变量</h3>
+<p><strong>公共变量</strong>：插件和 CLI 都读，或者插件会原样传给 CLI 子进程。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>变量</th>
+<th>插件怎么用</th>
+<th>CLI 怎么用</th>
+<th>怎么配</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>MNEMON_DATA_DIR</code></td>
+<td><code>storageScope: global</code> 时作为存储根目录</td>
+<td>没传 <code>--data-dir</code> 时的默认目录（插件总会传）</td>
+<td><strong>Harness 按用户设</strong>：<code>&lt;用户datadir&gt;/mnemon</code>。运维机器上也设成同一个值，手动跑 <code>mnemon</code> 就会默认指向同一份数据</td>
+</tr>
+<tr>
+<td><code>MNEMON_STORE</code></td>
+<td>没设 <code>config.store</code> 时，界面显示的&quot;当前 Space&quot;</td>
+<td>没传 <code>--store</code> 时的默认 Space；插件没传 <code>--store</code> 的调用也会被它影响</td>
+<td><strong>不要设</strong>。想固定某个 Space 就用 <code>config.store</code></td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_ENDPOINT</code> / <code>MODEL</code> / <code>API_KEY</code> / <code>PROTOCOL</code></td>
+<td>不直接用。<code>embedding.enabled: true</code> 时，每次启动 CLI 前删掉父进程里的这 4 个变量，换成配置里的值放进子进程环境（<code>runner.ts:59</code>）</td>
+<td><strong>向量由 CLI 自己算</strong>，这 4 个变量是它唯一的连接参数（没有配置文件；全不设就连 <code>localhost:11434</code> 的 <code>nomic-embed-text</code>）</td>
+<td>DSH 调用的路径只配插件的 <code>embedding</code> 就够了，插件会转成环境变量交给 CLI。<strong>不要设在 Harness 进程上</strong>：开启时会被覆盖，关闭时（插件不过滤）CLI 反而会用它们去算向量。<strong>运维手动跑 CLI 的环境要单独设同样的值</strong>，见 9.5</td>
+</tr>
+<tr>
+<td><code>MNEMON_EMBED_DIMENSIONS</code></td>
+<td>不过滤，原样传给 CLI</td>
+<td>指定向量维度</td>
+<td>只在嵌入服务要求固定维度时设，开发和生产保持一致</td>
+</tr>
+<tr>
+<td><code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> / <code>NO_PROXY</code></td>
+<td>原样传给 CLI</td>
+<td>嵌入地址不是 localhost 时生效</td>
+<td>有出网代理的机器，把内网嵌入服务加进 <code>NO_PROXY</code></td>
+</tr>
+</tbody></table></div>
+<p><strong>只有插件读</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>变量</th>
+<th>作用</th>
+<th>怎么配</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>MNEMON_CLI_PATH</code></td>
+<td>CLI 路径，优先级在 <code>config.cliPath</code> 之后、在 PATH 自动查找之前</td>
+<td>建议设成绝对路径，不依赖 Harness 进程的 PATH</td>
+</tr>
+<tr>
+<td><code>PATH</code>、<code>PNPM_HOME</code>、<code>LOCALAPPDATA</code>、<code>APPDATA</code>、<code>GOBIN</code>、<code>GOPATH</code></td>
+<td>自动查找 CLI 的位置</td>
+<td>设了 <code>MNEMON_CLI_PATH</code> 就不用管</td>
+</tr>
+<tr>
+<td><code>embedding.apiKeyEnv</code> 指向的变量（例如 <code>HARNESS_EMBED_API_KEY</code>）</td>
+<td>读出 key，作为 <code>MNEMON_EMBED_API_KEY</code> 传给 CLI；变量没设或为空时直接报错</td>
+<td>Harness 从自己的密钥系统注入</td>
+</tr>
+<tr>
+<td><code>DSH_HOME</code></td>
+<td>profile 所在目录（<code>~/.dsh</code>），Skills 目录也在下面</td>
+<td>和 DSH 共用，跟 Harness 现有配置走</td>
+</tr>
+<tr>
+<td><code>DSH_AGENTS_HOME</code></td>
+<td>Skills 的 agents 目录</td>
+<td>一般不用设</td>
+</tr>
+<tr>
+<td><code>NPM_CONFIG_REGISTRY</code></td>
+<td>界面里&quot;检查版本 / 更新插件&quot;用的 npm 仓库，默认 <code>registry.npmjs.org</code></td>
+<td>离线环境设成内网仓库，或者不用界面更新</td>
+</tr>
+<tr>
+<td><code>MNEMON_SYNC_GIT_TOKEN</code></td>
+<td>Git 同步功能（<code>syncEnabled: true</code>）用的 token</td>
+<td>不用同步就不设</td>
+</tr>
+</tbody></table></div>
+<p><strong>只有 CLI 读</strong>（⚠️ 第二个要特别注意：每个 Space 默认只保留 1000 条，超出就自动清理，<code>mnemon/internal/memory/store/node.go:23</code>）：<code>MNEMON_EMBED_KEEP_ALIVE</code>（Ollama 保持模型加载的时长，默认 <code>30m</code>）、<code>MNEMON_MAX_INSIGHTS</code>（每个 Space 最多保留的条数，默认 1000，≤0 表示不限）、<code>MNEMON_AUTO_PRUNE_MIN_AGE</code>（自动清理的最小存活时间，默认 24h）。插件不改这几个，父进程里设了就会被继承。</p>
+<p><strong>为什么配在插件里就够用</strong>：插件本身不连嵌入服务（Memory Spaces 和 Native 插件里没有直接调用嵌入接口的代码），算向量的是 CLI。<code>remember</code>、<code>recall</code>、<code>import</code>、<code>embed</code> 执行时，CLI 先探测一次服务（2 s 超时），能连上才去算（<code>mnemon/cmd/memory/remember.go:111</code>）。插件是 CLI 的父进程，开启 embedding 时由它把配置注入到 CLI 的环境变量里，所以 DSH 发起的调用不需要额外设置。没有插件参与的场景（手动跑 CLI、定时任务）需要自己设。</p>
+<p><strong>嵌入 key 的三种来源</strong>（<code>embedding-credentials.ts</code>），从上往下优先：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>字段</th>
+<th>key 存在哪</th>
+<th>建议</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>apiKeyEnv: &lt;变量名&gt;</code></td>
+<td>环境变量</td>
+<td><strong>Harness 用这个</strong>，key 不落盘</td>
+</tr>
+<tr>
+<td><code>apiKeyRef</code></td>
+<td>DSH 的凭据服务（在界面上保存 key 时会写成这种）</td>
+<td>有界面、单机时用</td>
+</tr>
+<tr>
+<td><code>apiKey: &#39;&lt;明文&gt;&#39;</code></td>
+<td>明文写在 YAML 里</td>
+<td>旧写法，不要用</td>
+</tr>
+</tbody></table></div>
+<h3>9.5 Harness 场景的最小配置</h3>
+<ul>
+<li><strong>profile 配置</strong>（所有用户共用，跟 Harness 一起发版）：用 9.2 里的那段 YAML。</li>
+<li><strong>每次拉起 one-shot server 时注入的环境变量</strong>：</li>
+</ul>
+<pre><code class="language-sh">MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon          # 每个用户不同
+MNEMON_CLI_PATH=/usr/local/bin/mnemon          # Windows：%LOCALAPPDATA%\Programs\mnemon\mnemon.exe
+HARNESS_EMBED_API_KEY=&lt;从密钥系统取&gt;            # 名字和 embedding.apiKeyEnv 一致
+NO_PROXY=embed.intra,localhost,127.0.0.1        # 有出网代理时
+# 不要设：MNEMON_STORE、MNEMON_EMBED_ENDPOINT/MODEL/API_KEY/PROTOCOL
+</code></pre>
+<ul>
+<li><strong>运维手动跑 CLI 时</strong>：<code>export MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>，再把 <code>MNEMON_EMBED_*</code> 设成和插件配置一样（插件不在，没人帮你注入），然后用 8.5 的命令。</li>
+</ul>
+<h3>9.6 配置示例</h3>
+<p><strong>校验结果</strong>（2026-12-02，用 npm 上发布的 dsh-mnemon 0.5.58 实测）：</p>
+<ul>
+<li>示例里的每个 key 都是代码支持的：先过插件导出的 <code>Config</code> schema，再跑内部的 <code>resolveConfig</code> 规范化，规范化后的值和输入一致；每个字段在运行时都有代码读取（<code>lifecycle.ts</code>、<code>runtime.ts</code>、<code>plugin.ts</code>、<code>write-approval.ts</code> 等）。</li>
+<li>⚠️ <strong>拼错的 key 会被静默丢弃，不报错</strong>（实测 <code>bogusKey</code>、<code>embedding.apiKeyEnvv</code> 都被直接去掉）。生成配置时要防拼写错误，加载后到 Status 页核对一下实际生效的值。</li>
+<li>非法值会在加载时报错，实测会拦住：<code>protocol</code> 不在枚举里、<code>timeoutMs</code> &gt; 120000、<code>defaultRecallLimit</code> &lt; 1、<code>storageScope</code> 不在枚举里、<code>custom</code> 缺 <code>dataDir</code>、<code>dataDir</code> 是相对路径、<code>apiKeyEnv</code> 不是合法变量名、<code>taskAgentModel.mode: fixed</code> 缺 provider 或 model。</li>
+<li><code>dataDir</code> 是否为绝对路径按运行平台判断：<code>D:\...</code> 在 Windows 上合法，在 Linux/macOS 上会被拒。按平台生成配置。</li>
+<li>没有在真实 DSH 上端到端加载过。没写的字段取默认值。</li>
+</ul>
+<p><strong>Harness 生产（Linux，SDK one-shot server）</strong>：配合 9.5 的环境变量（<code>MNEMON_DATA_DIR</code>、<code>HARNESS_EMBED_API_KEY</code> 等）使用。</p>
+<pre><code class="language-yaml"># $DSH_HOME/profiles/&lt;Harness 用的 profile&gt;/cordis.patch.yml
+# 文件是顶层 YAML 列表：只加这一行 `- id: mnemon`，已有就改原行；文件内容是 [] 时整个替换掉。
+# 不要把 dsh-mnemon 包里自带 cordis.patch.yml 的 insert 块抄进来。
+- id: mnemon
+  config:
+    # ── 存储 ─────────────────────────────────────────────
+    storageScope: global          # 根目录 = 环境变量 MNEMON_DATA_DIR（Harness 按用户注入）
+    # ── Mnemon CLI ──────────────────────────────────────
+    cliPath: /usr/local/bin/mnemon  # 可省略，改用环境变量 MNEMON_CLI_PATH
+    timeoutMs: 10000              # 单条 CLI 命令超时，100–120000
+    defaultRecallLimit: 10        # 1–50
+    # ── 写入与召回 ───────────────────────────────────────
+    writeEnabled: true
+    confirmWrites: false          # SDK 无人值守，必须关，否则写入要等人确认
+    recallMode: guided            # guided | off
+    writebackMode: guided         # guided | off
+    routingGuidance: true         # 注入&quot;写哪一层&quot;的提示段
+    # ── 后台模型：和主会话共用 ───────────────────────────
+    taskAgentModel:
+      mode: inherit
+      followConversation: true    # 不加这一行，inherit 用的是 DSH 默认模型
+    # ── idle review：one-shot server 下不会执行，直接关 ──
+    idleReview:
+      enabled: false
+    # ── 容量（这里写的就是默认值，按需调整）───────────────
+    runtimeMemory:
+      userLimitBytes: 4096        # USER.md
+      memoryLimitBytes: 10240     # MEMORY.md
+    documents:
+      limitBytes: 10485760        # 10 MiB，上限 100 MiB
+    # ── 语义召回 ─────────────────────────────────────────
+    embedding:
+      enabled: true
+      endpoint: http://embed.intra:8080/v1   # 以 /v1 结尾按 OpenAI 兼容接口处理
+      model: bge-m3                          # 开发和生产必须同一个模型
+      protocol: auto                         # auto | openai | ollama
+      apiKeyEnv: HARNESS_EMBED_API_KEY       # 写变量名；key 由 Harness 注入，不落盘
+</code></pre>
+<p><strong>Windows 开发机（单人自测）</strong>：用 <code>custom</code> 把目录写死，省去设环境变量；嵌入用本机 Ollama。</p>
+<pre><code class="language-yaml"># Windows 开发机：%USERPROFILE%\.dsh\profiles\headless\cordis.patch.yml（设了 DSH_HOME 就在它下面）
+- id: mnemon
+  config:
+    storageScope: custom
+    dataDir: &#39;D:\harness-data\dev-user-1\mnemon&#39;   # 绝对路径；反斜杠路径用单引号
+    cliPath: &#39;C:\Users\&lt;you&gt;\AppData\Local\Programs\mnemon\mnemon.exe&#39;
+    confirmWrites: false
+    taskAgentModel: { mode: inherit, followConversation: true }
+    idleReview: { enabled: false }
+    embedding:
+      enabled: true
+      endpoint: http://localhost:11434     # 本机 Ollama；不带 /v1 时 auto 按 Ollama 协议
+      model: bge-m3                        # 和生产同名同版本
+      protocol: auto                       # 本地 Ollama 不需要 key
+</code></pre>
+<p><strong>JSON 形式（Harness 每次运行生成配置时用）</strong>：内容和上面的 YAML 相同，区别是数据目录直接写在配置里（<code>storageScope: custom</code> + 按用户拼出的 <code>dataDir</code>），因为配置本来就是每次运行按用户生成的，不需要再靠 <code>MNEMON_DATA_DIR</code>。外层结构按 Harness 自己的 <code>plugin.json</code> 格式包装，关键是这个对象最终要成为 cordis 里 <code>id: mnemon</code> 那一项的 <code>config</code>。</p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;mnemon&quot;,
+  &quot;config&quot;: {
+    &quot;storageScope&quot;: &quot;custom&quot;,
+    &quot;dataDir&quot;: &quot;/data/harness/users/&lt;userId&gt;/mnemon&quot;,
+    &quot;cliPath&quot;: &quot;/usr/local/bin/mnemon&quot;,
+    &quot;timeoutMs&quot;: 10000,
+    &quot;defaultRecallLimit&quot;: 10,
+    &quot;writeEnabled&quot;: true,
+    &quot;confirmWrites&quot;: false,
+    &quot;recallMode&quot;: &quot;guided&quot;,
+    &quot;writebackMode&quot;: &quot;guided&quot;,
+    &quot;routingGuidance&quot;: true,
+    &quot;taskAgentModel&quot;: {
+      &quot;mode&quot;: &quot;inherit&quot;,
+      &quot;followConversation&quot;: true
+    },
+    &quot;idleReview&quot;: {
+      &quot;enabled&quot;: false
+    },
+    &quot;runtimeMemory&quot;: {
+      &quot;userLimitBytes&quot;: 4096,
+      &quot;memoryLimitBytes&quot;: 10240
+    },
+    &quot;documents&quot;: {
+      &quot;limitBytes&quot;: 10485760
+    },
+    &quot;embedding&quot;: {
+      &quot;enabled&quot;: true,
+      &quot;endpoint&quot;: &quot;http://embed.intra:8080/v1&quot;,
+      &quot;model&quot;: &quot;bge-m3&quot;,
+      &quot;protocol&quot;: &quot;auto&quot;,
+      &quot;apiKeyEnv&quot;: &quot;HARNESS_EMBED_API_KEY&quot;
+    }
+  }
+}
+</code></pre>
+<p>改完要重启 DSH；one-shot 模式下下一轮自动生效。配置写错（比如 <code>storageScope: custom</code> 但没给 <code>dataDir</code>、<code>apiKeyEnv</code> 不是合法变量名）会在启动时直接报错；<code>apiKeyEnv</code> 指向的变量没设或为空，则在第一次调用 CLI 时报错。</p>
 <h2 id="s10">10. 坑和文档与代码的差异</h2>
 <ol>
 <li><strong>&quot;记住&quot;不等于写进 Space</strong>：要进 Space，用 <code>/mnemon remember</code> 或者明确说&quot;长期保存到 Space&quot;。</li>
@@ -798,7 +1664,7 @@ mnemon --version
 <ul>
 <li><strong>存储</strong>：<code>storageScope: global</code>，Harness 在拉起 one-shot server 时设环境变量 <code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>（<code>src/host/config/paths.ts:31</code>）。每次拉起进程都要设，不需要按用户生成 YAML。</li>
 <li><strong>自动沉淀</strong>：第一期关掉 idle review（<code>idleReview.enabled: false</code>），只靠主 agent 在对话里按提示词写入（<code>mnemon_runtime_memory</code>、<code>mnemon_document_manage</code>、<code>mnemon_remember</code>）。想要自动沉淀的话，第二期再按 5.5 的方案评估。</li>
-<li><strong>后台模型</strong>：<code>taskAgentModel</code> 固定成便宜模型，减少和主对话抢额度。</li>
+<li><strong>后台模型</strong>：和 Harness 主会话共用同一个模型，配置 <code>taskAgentModel: { mode: inherit, followConversation: true }</code>，后台 worker 跟着当前会话的 provider/model 走（<code>lifecycle.ts:1377</code>）。不加 <code>followConversation</code> 的话，<code>inherit</code> 取的是 DSH 默认模型，不一定和 Harness 给会话指定的模型一致。代价是后台调用和主对话用同一个模型、同一份额度，靠 5.6 的措施控制。</li>
 <li><strong>语义召回</strong>：Native Space + 统一的 embedding 服务，Windows 和 Linux 用<strong>同一个模型</strong>。</li>
 </ul>
 <h3>阶段 1：检查版本和兼容性（Windows 开发机）</h3>
@@ -812,7 +1678,7 @@ mnemon --version
 <li><strong>Node</strong>：DSH 0.2.2 要求 <strong>Node ≥ 24.9</strong>。Windows 和 Linux 用<strong>同一个小版本</strong>，比如都用 24.x LTS。</li>
 <li><strong>pnpm</strong>：DSH 装插件要调用 pnpm，必须在 PATH 里，<code>pnpm --version</code> 能输出版本。</li>
 <li><strong>确定 dsh-mnemon 版本</strong>：固定一个具体版本（比如 <code>0.5.58</code>），不用 <code>latest</code>。pnpm 11 有&quot;发布 24 小时内不选新版本&quot;的规则，不固定版本的话，每台机器装出来的版本可能不一样。</li>
-<li><strong>Mnemon CLI</strong>：要 ≥ <code>0.2.9</code>，<strong>用 embedding 模型检查要 ≥ <code>0.2.13</code></strong>。语义召回是必需的，所以按 ≥ 0.2.13 准备。</li>
+<li><strong>Mnemon CLI</strong>：要 ≥ <code>0.2.9</code>，<strong>用 embedding 模型检查要 ≥ <code>0.2.13</code></strong>，没有上限。建议固定 <code>0.2.15</code>（2026-11-23 的最新 Release），离线安装见 2.2。</li>
 <li><strong>SDK 用的 profile</strong>：确认 Harness 的 one-shot server 用的是哪个 profile（headless 或自定义），插件要装进<strong>这个</strong> profile。</li>
 </ol>
 <p>产出：一张&quot;版本基线表&quot;（DSH / Node / pnpm / dsh-mnemon / mnemon CLI / embedding 模型和维度），后面所有环境都照这张表来。</p>
@@ -867,10 +1733,208 @@ mnemon --version
 <p><strong>dsh-mnemon 离线安装，三种方案（按推荐顺序）：</strong></p>
 <ul>
 <li><strong>方案 A：内网 npm 仓库（推荐）</strong>。在 Nexus / Verdaccio 里代理或上传 <code>dsh-mnemon@0.5.58</code> 及全部依赖，然后在 Windows 和 Linux 上都执行 <code>pnpm config set registry &lt;内网地址&gt;</code>。DSH 安装插件时会读 pnpm 的 registry 配置（<code>plugin-manager/src/operations.ts:652</code>）。以后升级也最省事。</li>
-<li><strong>方案 B：预装目录 + <code>link:</code></strong>。在联网机器上 <code>mkdir mnemon-pkg &amp;&amp; cd mnemon-pkg &amp;&amp; pnpm add dsh-mnemon@0.5.58 --node-linker=hoisted</code>，把整个目录打包拷过去，然后执行 <code>dsh plugin --profile &lt;p&gt; add &quot;link:&lt;绝对路径&gt;/node_modules/dsh-mnemon&quot;</code>。DSH 支持 <code>link:</code> 路径安装（<code>install-spec.ts:18</code>）<strong>[待验证：依赖能否从上级 node_modules 正确解析]</strong>。</li>
+<li><strong>方案 B：预装目录 + <code>link:</code></strong>。在联网机器上 <code>mkdir mnemon-pkg &amp;&amp; cd mnemon-pkg &amp;&amp; pnpm add dsh-mnemon@0.5.58 --node-linker=hoisted</code>，把整个目录打包拷过去，然后执行 <code>dsh plugin --profile &lt;p&gt; add &quot;link:&lt;绝对路径&gt;/mnemon-pkg/node_modules/dsh-mnemon&quot;</code>。依赖平铺在上一级 <code>mnemon-pkg/node_modules</code>，Node 按符号链接的真实路径向上查找，能找到这些依赖。<strong>[待验证：peer 依赖（cordis、react）会不会加载出第二份实例，见 2.1]</strong>。</li>
 <li><strong>方案 C：pnpm store 离线</strong>。联网机器上 <code>pnpm store path</code> 找到 store，预先拉好包，把 store 拷过去，再配置 <code>pnpm config set offline true</code>（或 <code>prefer-offline</code>）。DSH 调用 pnpm 时会走本地 store <strong>[待验证]</strong>。</li>
 </ul>
 <p>物料清单都记 SHA256，导入内网时逐一校验。</p>
+<h4>2.1 <code>dsh plugin --profile web add &quot;link:/abs/path/dsh-mnemon&quot;</code> 的执行过程</h4>
+<p>本质是在 profile 目录里执行 <code>pnpm add link:/abs/path/dsh-mnemon</code>，DSH 在 pnpm 前后各加一层检查，成功后把它登记为 bundle。依据 DSH 0.2.2-rc.5 源码。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>步骤</th>
+<th>做了什么</th>
+<th>位置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1. 定位 profile</td>
+<td><code>--profile web</code> → <code>$DSH_HOME/profiles/web/</code>（<code>DSH_HOME</code> 默认 <code>~/.dsh</code>）。<code>add</code> 不是 DSH 自己的子命令，原样交给 pnpm</td>
+<td><code>apps/cli/src/plugin.ts:68</code>、<code>app-boot/src/profile.ts:165</code></td>
+</tr>
+<tr>
+<td>2. 加锁、初始化</td>
+<td>对 <code>profiles/web/package.json</code> 加文件锁（最多等 120 s，防止和运行中的 Web 插件管理同时改）；<code>package.json</code> 不存在就按 web 模板初始化</td>
+<td><code>operations.ts:597</code></td>
+</tr>
+<tr>
+<td>3. 执行前准备</td>
+<td>上次插件操作留下的 pnpm 进程还在跑就拒绝（<code>.plugin-manager/run.json</code>）；新建日志 <code>.plugin-manager/logs/operation-*/pnpm.log</code>；备份 <code>package.json</code>、<code>pnpm-lock.yaml</code> 和已装依赖版本，用于回滚</td>
+<td><code>operations.ts:305</code></td>
+</tr>
+<tr>
+<td>4. 预检（不联网）</td>
+<td><code>link:</code> + 绝对路径识别为 <code>path</code> 类型，相对路径直接报错；直接读 <code>/abs/path/package.json</code> 检查 <code>engines.dsh</code>，不兼容就输出 <code>installation rejected … nothing was installed</code>，pnpm 不执行</td>
+<td><code>operations.ts:367</code>、<code>install-spec.ts</code></td>
+</tr>
+<tr>
+<td>5. 执行 pnpm</td>
+<td>在 profile 目录执行 <code>pnpm add link:/abs/path</code>：dependencies 里写入 <code>&quot;dsh-mnemon&quot;: &quot;link:/abs/path&quot;</code>，更新 <code>pnpm-lock.yaml</code>，把 <code>node_modules/dsh-mnemon</code> 建成指向 <code>/abs/path</code> 的符号链接（Windows 上是 junction）。<strong>pnpm 不给被 link 的目录装依赖，也不构建它</strong> [推断，依据 pnpm 的 <code>link:</code> 语义]</td>
+<td><code>operations.ts:386</code></td>
+</tr>
+<tr>
+<td>6. 执行后检查</td>
+<td>确认包声明了 <code>dsh.bundle</code> 且 <code>cordis.patch.yml</code> 能加载；对 patch 引用的组件包再做兼容性检查。失败就恢复 <code>package.json</code>、lockfile，并用 <code>pnpm install --frozen-lockfile</code> 恢复 <code>node_modules</code></td>
+<td><code>operations.ts:496</code></td>
+</tr>
+<tr>
+<td>7. 登记 bundle</td>
+<td>dsh-mnemon 声明了 <code>dsh.bundle.patch: ./cordis.patch.yml</code>，被追加到 <code>package.json</code> 的 <code>dsh.profile.bundles</code>。下次 <code>dsh web</code> 启动时自动插入 <code>mnemon-bundle</code> 插件组；<code>dsh.client</code>（<code>platform: web</code>）让 Web 前端加载它的界面</td>
+<td><code>operations.ts:96</code></td>
+</tr>
+<tr>
+<td>8. 收尾</td>
+<td>删除 <code>run.json</code>、关闭日志；失败时打印日志路径，退出码 127 时提示找不到 pnpm。<strong>装好后要重启 DSH</strong></td>
+<td><code>plugin.ts:99</code></td>
+</tr>
+</tbody></table></div>
+<p>对方案 B 的影响：</p>
+<ul>
+<li><code>/abs/path</code> 必须是<strong>已经构建好、依赖已经装好</strong>的目录：要有 <code>lib/</code>（git 源码目录得先 build），依赖要能从它本身或上级目录找到，Node 不会去 <code>profiles/web/node_modules</code> 找。</li>
+<li>dsh-mnemon 有 peer 依赖 <code>@deepseek-ai/cordis</code>、<code>react</code>、<code>react-dom</code>、<code>@deepseek-ai/dsh-typert-protocol</code>。<code>mnemon-pkg</code> 里也装了一份 cordis 的话，插件可能拿到和 DSH 不同的 cordis 实例，服务注册对不上；没装又可能找不到模块。<strong>这一条决定方案 B 能不能用，要先在 Windows 上实测</strong>；不行就退回方案 A。</li>
+<li>符号链接写死绝对路径。Linux 上路径不同，要重新执行一次 <code>dsh plugin add</code>，不能直接拷 Windows 的 <code>profiles/&lt;p&gt;/</code> 过去。</li>
+</ul>
+<h4>2.2 Mnemon CLI 离线安装（Windows / Linux，不需要 Go）</h4>
+<p>依据：<code>mnemon/.goreleaser.yml</code>、<code>mnemon/npm/cli</code>、dsh-mnemon <code>docs/en/guides/installation.md</code>、<code>native-cli.ts</code>，以及 GitHub Release 列表（2026-12-02 查询）。</p>
+<p><strong>为什么用 Release 二进制</strong>：官方 Release 是 GoReleaser 用 <code>CGO_ENABLED=0</code> 编译的<strong>静态单文件</strong>，Windows 和 Linux 都不依赖 Go、Node、glibc 版本，解压就能用。</p>
+<p><strong>npm 也能装，但离线要注意</strong>（2026-12-02 实测 0.2.15）：</p>
+<ul>
+<li>npm 上是 <code>@mnemon-dev/mnemon</code>：主包只有约 10 KB 的 JS 启动器（要求 Node ≥ 22，没有 postinstall），真正的二进制在 6 个平台版本里，版本号形如 <code>0.2.15-linux-x64</code>、<code>0.2.15-win32-x64</code>，通过 <code>optionalDependencies</code> 的别名 <code>@mnemon-dev/mnemon-&lt;平台&gt;</code> 引入。平台包里的二进制和 Release 的<strong>完全一样</strong>（SHA256 相同）。</li>
+<li><strong>有内网 npm 仓库（代理 npmjs）</strong>：<code>npm install -g @mnemon-dev/mnemon@0.2.15</code> 就行，npm 会按平台自动拉对应版本。</li>
+<li><strong>只有 tgz 文件、没有仓库</strong>：<ul>
+<li>只装主包 tgz：显示安装成功，运行时报 <code>Missing optional dependency @mnemon-dev/mnemon-&lt;平台&gt;</code>，是没有二进制的半成品。</li>
+<li>主包和平台包 tgz 一起装：两个包同名，后装的覆盖前面的，连 <code>mnemon</code> 命令都没了。</li>
+<li>能用的办法：先装主包，再把平台包 tgz 解压到 <code>&lt;全局 node_modules&gt;/@mnemon-dev/mnemon/node_modules/@mnemon-dev/mnemon-&lt;平台&gt;/</code>（<code>tar -xzf … --strip-components=1</code>）。启动器用 <code>require.resolve(&#39;&lt;别名&gt;/package.json&#39;)</code> 找二进制，放对位置就能运行。这比直接解压 Release 多一层 Node 和手工步骤，只在必须用 npm 管理时考虑。</li>
+</ul>
+</li>
+</ul>
+<p>所以离线环境推荐 Release 二进制；有内网 npm 仓库时用 npm 也可以，但 DSH 启动的 CLI 要经过 Node 启动器（dsh-mnemon 会识别启动器，直接执行里面的原生二进制）。</p>
+<p><strong>运行依赖</strong>（实测 v0.2.15 发布包：Linux 版 <code>file</code> 显示 <code>statically linked</code>，用 go1.24.6 编译；Windows 版是 PE32+ 控制台程序，只引用系统自带的 <code>kernel32.dll</code>）</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>依赖</th>
+<th>是否需要</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Go / Node / Python</td>
+<td>不需要</td>
+<td>单文件静态二进制</td>
+</tr>
+<tr>
+<td>glibc / musl</td>
+<td>不需要</td>
+<td><code>CGO_ENABLED=0</code>，CentOS 7、Alpine、精简容器都能跑</td>
+</tr>
+<tr>
+<td>SQLite 动态库</td>
+<td>不需要</td>
+<td>用的是纯 Go 实现 <code>modernc.org/sqlite</code>，编译进二进制</td>
+</tr>
+<tr>
+<td>操作系统</td>
+<td>需要</td>
+<td>Go 1.24 的下限：Linux 内核 ≥ 3.2（amd64/arm64）；Windows 10 / Server 2016 及以上</td>
+</tr>
+<tr>
+<td>可写的数据目录 + 临时目录</td>
+<td>需要</td>
+<td><code>--data-dir</code> 下的 <code>data/&lt;space&gt;/mnemon.db</code>（WAL 模式，要本地文件系统）；DSH 批量导入时还会在系统临时目录写草稿文件</td>
+</tr>
+<tr>
+<td>嵌入服务</td>
+<td>开 embedding 时需要</td>
+<td>HTTP 访问 <code>MNEMON_EMBED_ENDPOINT</code>，单次请求超时 30 s，连接超时 5 s</td>
+</tr>
+<tr>
+<td>代理环境变量</td>
+<td>注意</td>
+<td>嵌入地址不是 localhost 时遵循 <code>HTTP(S)_PROXY</code> / <code>NO_PROXY</code>。机器上配了出网代理的话，要把内网嵌入服务加进 <code>NO_PROXY</code>，否则请求会绕到代理上</td>
+</tr>
+<tr>
+<td>系统 CA 证书</td>
+<td>用 HTTPS 嵌入地址时需要</td>
+<td>用系统证书库（Linux 的 <code>/etc/ssl/certs</code>，Windows 证书存储）。内网自签证书要先导入系统证书库</td>
+</tr>
+<tr>
+<td>外网</td>
+<td>不需要</td>
+<td>除了 <code>mnemon update</code>（走 npm），其他命令都不联网</td>
+</tr>
+</tbody></table></div>
+<p><strong>版本</strong>：dsh-mnemon 0.5.58 要求 CLI ≥ 0.2.9，embedding 检查要求 ≥ 0.2.13，没有上限。当前 Release：v0.2.15（2026-11-23）、v0.2.14、v0.2.13。建议用 <strong>0.2.15</strong>，Windows 和 Linux 用同一个版本。</p>
+<p><strong>第一步：在联网机器上下载</strong>（以 0.2.15 为例，地址前缀 <code>https://github.com/mnemon-dev/mnemon/releases/download/v0.2.15/</code>）</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>用于</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>mnemon_0.2.15_windows_amd64.zip</code></td>
+<td>Windows x64 开发机（ARM 机器换 <code>windows_arm64</code>）</td>
+</tr>
+<tr>
+<td><code>mnemon_0.2.15_linux_amd64.tar.gz</code></td>
+<td>Linux x86_64 部署机（<code>uname -m</code> 为 <code>aarch64</code> 时换 <code>linux_arm64</code>）</td>
+</tr>
+<tr>
+<td><code>checksums.txt</code></td>
+<td>两个平台共用的 SHA256 清单</td>
+</tr>
+</tbody></table></div>
+<pre><code class="language-sh">v=0.2.15; base=https://github.com/mnemon-dev/mnemon/releases/download/v$v
+for f in mnemon_${v}_windows_amd64.zip mnemon_${v}_linux_amd64.tar.gz checksums.txt; do curl -fLO &quot;$base/$f&quot;; done
+sha256sum -c --ignore-missing checksums.txt   # 两个包都应输出 OK
+</code></pre>
+<p>把这三个文件一起拷进内网，导入时再校验一次。</p>
+<p><strong>第二步：Windows 安装</strong>（PowerShell，不需要管理员权限）</p>
+<pre><code class="language-powershell">$v   = &#39;0.2.15&#39;
+$src = &#39;D:\offline\mnemon&#39;                       # 拷进来的目录
+$zip = Join-Path $src &quot;mnemon_${v}_windows_amd64.zip&quot;
+$line = Get-Content (Join-Path $src &#39;checksums.txt&#39;) | Where-Object { $_.EndsWith(&quot;  mnemon_${v}_windows_amd64.zip&quot;) }
+$expected = (($line -split &#39;\s+&#39;)[0]).ToLowerInvariant()
+$actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw &#39;checksum mismatch&#39; }
+Unblock-File $zip                                # 去掉&quot;来自网络&quot;标记，避免 SmartScreen 拦截
+$dir = Join-Path $env:LOCALAPPDATA &#39;Programs\mnemon&#39;
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Expand-Archive $zip -DestinationPath $dir -Force
+&amp; (Join-Path $dir &#39;mnemon.exe&#39;) --version
+</code></pre>
+<ul>
+<li><code>%LOCALAPPDATA%\Programs\mnemon\mnemon.exe</code> 是 dsh-mnemon 会<strong>自动查找</strong>的位置，装在这里可以不配路径。</li>
+<li>但 Harness 拉起的 server 用的是 Harness 进程的环境，为了不依赖自动查找，仍然建议显式设置 <code>MNEMON_CLI_PATH=&lt;完整路径&gt;\mnemon.exe</code>（或 <code>mnemon.cliPath</code>）。</li>
+<li>公司终端安全软件可能拦截未签名的 exe，需要把这个路径加白名单 [推断]。</li>
+</ul>
+<p><strong>第三步：Linux 安装</strong></p>
+<pre><code class="language-sh">v=0.2.15; cd /opt/offline/mnemon
+grep &quot; mnemon_${v}_linux_amd64.tar.gz\$&quot; checksums.txt | sha256sum -c -
+sudo mkdir -p /opt/mnemon/$v
+sudo tar -xzf mnemon_${v}_linux_amd64.tar.gz -C /opt/mnemon/$v
+sudo chmod 755 /opt/mnemon/$v/mnemon
+sudo ln -sfn /opt/mnemon/$v/mnemon /usr/local/bin/mnemon
+mnemon --version
+</code></pre>
+<ul>
+<li>按版本号分目录，再用 <code>/usr/local/bin/mnemon</code> 软链指向当前版本，升级和回滚只要改软链。<code>/usr/local/bin/mnemon</code> 也在 dsh-mnemon 的自动查找列表里（同列表还有 <code>~/.local/bin/mnemon</code>、<code>/usr/bin/mnemon</code>）。</li>
+<li>容器或 systemd 下 PATH 可能很短，同样建议设 <code>MNEMON_CLI_PATH=/usr/local/bin/mnemon</code>。</li>
+<li>没有 sudo 时可以装到 <code>~/.local/bin/mnemon</code>，前提是运行 server 的就是这个用户。</li>
+<li>数据目录 <code>noexec</code> 不影响，只要二进制所在的分区可执行。</li>
+</ul>
+<p><strong>第四步：离线验收</strong>（两边都做，不需要外网）</p>
+<pre><code class="language-sh">mnemon --version                                     # 应输出 0.2.15
+T=$(mktemp -d)                                       # Windows 用任意空目录
+mnemon --data-dir &quot;$T&quot; remember &quot;离线安装验证&quot; --cat fact
+mnemon --data-dir &quot;$T&quot; recall 离线 --limit 3         # 能查到上一条
+MNEMON_EMBED_ENDPOINT=http://&lt;embed-host&gt;/v1 MNEMON_EMBED_MODEL=&lt;model&gt; MNEMON_EMBED_API_KEY=&lt;key&gt; \
+  mnemon --data-dir &quot;$T&quot; embed --status              # embedding_available 应为 true
+</code></pre>
+<p>然后启动 DSH，在 Status 页（或 <code>mnemon_status</code>）里确认 Mnemon Native 显示 CLI 已就绪和版本号。</p>
+<p><strong>升级</strong>：重复第一步下载新版本；Windows 覆盖解压到同一目录，Linux 解压到新版本目录后改软链。one-shot 模式下每轮都是新进程，下一轮就会用新版本。不要用 <code>mnemon update</code>，它走 npm，在离线环境不可用。</p>
 <h3>阶段 3：Windows 开发机跑通 DSH + Mnemon（最小闭环）</h3>
 <p>目标：<strong>不接 Harness</strong>，先用单独的 DSH 跑通，排除 Harness 本身的干扰。用 headless 一次性运行来模拟 one-shot server 的生命周期。</p>
 <ol>
@@ -879,10 +1943,11 @@ mnemon --version
 dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory System 界面里查看数据
 </code></pre>
 失败的话先看错误：<code>incompatible with DSH</code>（版本范围不对）/ <code>pnpm was not found</code> / registry 连不上。</li>
-<li>写一份<strong>最小配置</strong>（<code>$DSH_HOME/profiles/headless/cordis.patch.yml</code> 里的 <code>mnemon</code> 段）：<pre><code class="language-yaml">mnemon:
-  storageScope: global
-  taskAgentModel: { mode: fixed, provider: &lt;便宜模型的 provider&gt;, model: &lt;便宜模型&gt; }
-  idleReview: { enabled: false }
+<li>写一份<strong>最小配置</strong>：在 <code>$DSH_HOME/profiles/headless/cordis.patch.yml</code> 这个顶层 YAML 列表里加一行 <code>- id: mnemon</code>（已有就改原来那行，不要重复；文件内容还是 <code>[]</code> 的话整个替换掉）：<pre><code class="language-yaml">- id: mnemon
+  config:
+    storageScope: global
+    taskAgentModel: { mode: inherit, followConversation: true }
+    idleReview: { enabled: false }
 </code></pre>
 数据目录用环境变量给：<code>$env:MNEMON_DATA_DIR = &quot;D:\harness-data\user-1\mnemon&quot;</code>。
 注意：不要把插件自带的 <code>cordis.patch.yml</code> 的 <code>insert</code> 块复制进 profile，会产生重复 ID，设置就存不下了。</li>
@@ -896,20 +1961,24 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 </ol>
 <h3>阶段 4（必做）：Mnemon Native + Embedding</h3>
 <ol>
-<li>解压 Windows 版 CLI，校验 checksum，<code>mnemon.exe --version</code> 确认 ≥ 0.2.13。</li>
-<li>指定路径：<code>mnemon.cliPath: &#39;D:\tools\mnemon\mnemon.exe&#39;</code>，或者设置环境变量 <code>MNEMON_CLI_PATH</code>（<code>native-cli.ts:180</code>）。one-shot server 每次启动都要能看到这个变量。</li>
+<li>按 2.2 安装 CLI 并完成离线验收，<code>mnemon.exe --version</code> 确认 ≥ 0.2.13。</li>
+<li>指定路径：<code>- id: mnemon</code> 行的 <code>config.cliPath: &#39;D:\tools\mnemon\mnemon.exe&#39;</code>，或者设置环境变量 <code>MNEMON_CLI_PATH</code>（<code>native-cli.ts:180</code>）。one-shot server 每次启动都要能看到这个变量。</li>
 <li><strong>Embedding</strong>：<ul>
 <li>复用现有服务：如果是 OpenAI 兼容接口，<code>endpoint</code> 写到 <code>/v1</code>，再填 <code>apiKey</code>；不是 <code>/v1</code> 结尾的，加 <code>protocol: openai</code>。确认维度，必要时设 <code>MNEMON_EMBED_DIMENSIONS</code>。</li>
 <li>新建服务：在 Linux 上部署 Ollama + 模型，开发机和部署机都连这一个服务，保证<strong>同一个模型</strong>。Windows 开发机连不过去的话，本地起同名同版本的模型，只用于开发数据。</li>
 </ul>
-<pre><code class="language-yaml">mnemon:
-  embedding: { enabled: true, endpoint: http://&lt;embed-host&gt;/v1, model: &lt;model&gt;, apiKey: &#39;&lt;key&gt;&#39;, protocol: auto }
+<pre><code class="language-yaml">- id: mnemon
+  config:
+    # ……上面的其他字段……
+    embedding: { enabled: true, endpoint: http://&lt;embed-host&gt;/v1, model: &lt;model&gt;, apiKeyEnv: HARNESS_EMBED_API_KEY, protocol: auto }
 </code></pre>
+<p><code>apiKeyEnv</code> 写的是<strong>环境变量名</strong>，key 本身由 Harness 注入环境变量，不落进 YAML（见调研笔记 9.2）。</p>
 <ul>
 <li>⚠️ <strong>向量和模型绑定</strong>，换模型就得 <code>mnemon embed --all</code> 重新算；开发和生产必须用同一个模型，否则 Space 数据没法互相迁移。</li>
 <li>Embedding 服务不可用时，记忆仍然能写入，只是标记为 <code>embedded:false</code>，语义召回会漏掉这些条目。可以用 <code>mnemon embed --status</code> 检查。embedding 服务恢复后，要有一个补算任务（<code>mnemon embed --all</code> 或只补未嵌入的）<strong>[待验证：具体参数]</strong>。</li>
 </ul>
 </li>
+<li>CLI 各命令、参数和 DSH 在什么场景调用哪条命令，见调研笔记 8.3～8.4；手动排查用 8.5 的命令。</li>
 <li>验收：用 <code>/mnemon remember &lt;内容&gt;</code>（或让模型调用 <code>mnemon_remember</code>）写一条，<code>$MNEMON_DATA_DIR/data/&lt;space&gt;/mnemon.db</code> 的 <code>insights</code> 表里多一行，<code>embedding</code> 列不为空；<strong>换一个新进程</strong>用同义词提问，<code>mnemon_recall</code>（smart 模式）能命中。</li>
 <li><strong>冷启动耗时</strong>：one-shot 模式下每轮都要重新 spawn CLI、打开 SQLite。量一下&quot;带 Mnemon&quot;和&quot;不带 Mnemon&quot;单轮首 token 延迟的差值，记进基线表。</li>
 </ol>
@@ -918,7 +1987,7 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 <li><strong>固定依赖</strong>：把 dsh-mnemon 的安装写进 Harness 的构建或初始化脚本（<code>dsh plugin --profile &lt;p&gt; add dsh-mnemon@0.5.58</code> 或 <code>link:</code>），做到可重复执行，不依赖手动在 UI 上点。装在 one-shot server 用的那个 profile 里。</li>
 <li><strong>配置下发</strong>：<ul>
 <li>所有用户共用的部分（<code>storageScope: global</code>、<code>taskAgentModel</code>、<code>embedding</code>、<code>idleReview.enabled: false</code>）写进 profile 的 <code>cordis.patch.yml</code>，跟 Harness 一起发版。</li>
-<li>每个用户不同的部分只有数据目录：Harness 拉起 one-shot server 时设 <code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>，同时设 <code>MNEMON_CLI_PATH</code>。</li>
+<li>每个用户不同的部分只有数据目录：Harness 拉起 one-shot server 时设 <code>MNEMON_DATA_DIR=&lt;用户datadir&gt;/mnemon</code>，同时设 <code>MNEMON_CLI_PATH</code> 和 embedding 的 key 变量。完整的变量清单、哪些会被 CLI 继承、哪些不要设，见调研笔记第 9 节。</li>
 <li>密钥（embedding apiKey、第三方 Provider 的凭据）通过环境变量或 Harness 的密钥系统注入，<strong>不要写进仓库</strong>。注意第三方 Provider 的凭据保存在 <code>&lt;root&gt;/state/memory-providers.json</code>，也就是每个用户的数据目录里。</li>
 </ul>
 </li>
@@ -942,7 +2011,8 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 </li>
 <li><strong>额度和频控</strong>（对应 0.3）：<ul>
 <li>本轮内会额外调用模型的地方：<code>mnemon_remember</code> 的写入 worker、Runtime 溢出时的压缩 worker、Documents 超 10 MiB 时的冷归档。它们都走同一个 LLM 代理，和主对话共享额度。</li>
-<li><code>taskAgentModel.mode: fixed</code> + 便宜模型；如果代理能按模型分配额度，给后台模型单独一份。</li>
+<li>后台 worker 和主会话共用同一个模型（<code>followConversation: true</code>），所以没法按模型拆额度，只能减少后台调用次数：idle review 关掉；Runtime 写入尽量精简，少触发溢出压缩；Documents 控制体量，少触发冷归档。</li>
+<li>验收时确认后台 worker 真的用了会话模型：日志或 Status 里 task agent 的 route <code>source</code> 应该是 <code>session</code>，不是 <code>dsh-default</code>。</li>
 <li>被限流时代理只做被动退避，worker 会跟着等，这一轮会变慢。要设一个整轮超时，超时后主回复照常返回，记忆写入失败要能在日志里看到。</li>
 <li>在代理日志里区分前台和后台请求：后台 task agent 有独立的 session id，形如 <code>mnemon-task-v1-*</code>（启用 idle review 时还有 <code>mnemon-review-v1-*</code>）<strong>[待验证：代理侧能否拿到这个 id]</strong>。</li>
 </ul>
@@ -975,6 +2045,8 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 <li>one-shot 模式下每轮都是新进程，升级后不存在&quot;忘了重启&quot;的问题；但要保证升级期间没有正在跑的 server 用到半新半旧的插件目录。</li>
 <li>卸载插件不会删数据；改数据目录（<code>MNEMON_DATA_DIR</code> 的拼法）<strong>不会迁移旧数据</strong>，换目录之前先手动迁移。</li>
 <li>监控：每个用户 <code>mnemon.db</code> 的大小、<code>oplog</code>、<code>gc</code> 情况；Documents 接近 10 MiB 时会触发冷归档。</li>
+<li><strong>DSH 不会自动执行 <code>gc --compact</code>、大批量 <code>embed --all</code></strong>，要做成定时任务，对每个用户目录跑一遍：每周 <code>mnemon --data-dir &lt;用户datadir&gt;/mnemon --store &lt;id&gt; gc --compact</code>（在没有 one-shot server 使用该目录时执行）；嵌入服务恢复或换模型后跑 <code>embed --all</code>。完整命令见调研笔记 8.5。</li>
+<li>监控向量检索：CLI 在嵌入服务不可用时会静默退回关键词结果，要定期跑 <code>embed --status</code>，看 <code>embedding_available</code> 和 <code>coverage</code>（调研笔记 8.6）。</li>
 <li>换 embedding 模型：要对<strong>所有用户</strong>的 Space 跑一遍重新嵌入，做成批处理任务。</li>
 </ul>
 <h3>风险清单</h3>
@@ -1002,9 +2074,9 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 <td>压测；必要时 Harness 按用户串行化写入较多的会话</td>
 </tr>
 <tr>
-<td>后台 worker 和主对话共享额度</td>
-<td>主对话被限流、单轮变慢</td>
-<td><code>taskAgentModel: fixed</code> 便宜模型；整轮超时；代理侧区分后台请求</td>
+<td>后台 worker 和主对话共用模型和额度</td>
+<td>主对话被限流、单轮变慢；后台用的是主模型，单次成本更高</td>
+<td>关 idle review、减少溢出和归档；整轮超时；代理侧区分后台请求</td>
 </tr>
 <tr>
 <td>每轮重新 spawn CLI 和打开 SQLite</td>
@@ -1015,6 +2087,11 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 <td>离线依赖不全 / 平台不一致</td>
 <td>安装失败或运行时找不到模块</td>
 <td>内网仓库 + 固定版本 + SHA 校验</td>
+</tr>
+<tr>
+<td>方案 B 的 peer 依赖加载出第二份 cordis / react</td>
+<td>插件服务注册失败或界面异常</td>
+<td>Windows 上先实测；不行就用方案 A</td>
 </tr>
 <tr>
 <td>开发和生产用的 embedding 模型不同</td>
@@ -1030,6 +2107,11 @@ dsh plugin --profile web add dsh-mnemon@0.5.58   # 可选：只为了在 Memory 
 <td>datadir 在网络文件系统上</td>
 <td>文件锁、SQLite WAL 不可靠</td>
 <td>部署前确认存储类型</td>
+</tr>
+<tr>
+<td>每个 Space 默认最多 1000 条（<code>MNEMON_MAX_INSIGHTS</code>），超出后按重要度自动清理存活超过 24 h 的条目</td>
+<td>长期用户的旧记忆被静默删掉</td>
+<td>按预期量评估后在 server 环境里设 <code>MNEMON_MAX_INSIGHTS</code>（≤0 为不限），并监控条数</td>
 </tr>
 <tr>
 <td>使用 DSH alpha 版本</td>
