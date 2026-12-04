@@ -19,3 +19,51 @@ Official [mnemon](https://github.com/mnemon-dev/mnemon) v0.2.15 release binaries
 - [mnemon_0.2.15_windows_amd64.zip](mnemon-cli/v0.2.15/mnemon_0.2.15_windows_amd64.zip) — Windows x64; unzip to `%LOCALAPPDATA%\Programs\mnemon`
 - [mnemon_0.2.15_linux_amd64.tar.gz](mnemon-cli/v0.2.15/mnemon_0.2.15_linux_amd64.tar.gz) — Linux x86_64; extract to `/opt/mnemon/0.2.15` and link `/usr/local/bin/mnemon`
 - [checksums.txt](mnemon-cli/v0.2.15/checksums.txt) — upstream SHA256 list for all v0.2.15 archives
+
+## skillshare
+
+Official [skillshare](https://github.com/runkids/skillshare) v0.37.1 release assets (MIT), mirrored for offline install. skillshare syncs one set of AI CLI skills and agents to Claude Code, OpenCode, Cursor, Codex, and other tools. The release is a single Go binary with no runtime dependencies. The official Windows installer (`install.ps1`) needs PowerShell, so the steps below use only `cmd`.
+
+- [skillshare_0.37.1_windows_amd64.zip](skillshare/v0.37.1/skillshare_0.37.1_windows_amd64.zip) — Windows x64; contains `skillshare.exe`
+- [skillshare_0.37.1_linux_amd64.tar.gz](skillshare/v0.37.1/skillshare_0.37.1_linux_amd64.tar.gz) — Linux x86_64
+- [skillshare-ui-dist.tar.gz](skillshare/v0.37.1/skillshare-ui-dist.tar.gz) — web dashboard assets for `skillshare ui`; normally downloaded automatically from the GitHub release, mirrored as a backup
+- [checksums.txt](skillshare/v0.37.1/checksums.txt) — upstream SHA256 list for all v0.37.1 assets
+
+### Install on Windows (cmd, no PowerShell, no admin)
+
+1. Download the zip and checksums, verify, and extract:
+
+   ```bat
+   mkdir "%LOCALAPPDATA%\Programs\skillshare"
+   cd /d "%LOCALAPPDATA%\Programs\skillshare"
+   curl -fLO https://github.com/xiapuyang/shared-docs/raw/main/skillshare/v0.37.1/skillshare_0.37.1_windows_amd64.zip
+   curl -fLO https://github.com/xiapuyang/shared-docs/raw/main/skillshare/v0.37.1/checksums.txt
+   certutil -hashfile skillshare_0.37.1_windows_amd64.zip SHA256
+   findstr windows_amd64.zip checksums.txt
+   tar -xf skillshare_0.37.1_windows_amd64.zip skillshare.exe
+   ```
+
+   The two hashes printed by `certutil` and `findstr` must match. Stop if they differ.
+2. Add `%LOCALAPPDATA%\Programs\skillshare` to the user `Path`. Press Win+R, run `rundll32 sysdm.cpl,EditEnvironmentVariables`, edit the user variable `Path`, and add that folder. Avoid `setx PATH`, which truncates long paths and copies the system PATH into the user PATH.
+3. Make sure `git` is on `Path`, because `skillshare install` clones skill repos with git. With the Claude Code bundle, add `D:\claude-code\PortableGit\cmd`.
+4. Open a new `cmd` window and set up:
+
+   ```bat
+   skillshare version
+   skillshare init
+   ```
+
+   Config and skills live in `%AppData%\skillshare\`. Folders are linked with NTFS junctions, which need no admin rights. File symlinks need Developer Mode; without it, skillshare copies those files instead.
+
+### Install on Linux
+
+```bash
+mkdir -p ~/.local/bin && cd /tmp
+curl -fLO https://github.com/xiapuyang/shared-docs/raw/main/skillshare/v0.37.1/skillshare_0.37.1_linux_amd64.tar.gz
+curl -fLO https://github.com/xiapuyang/shared-docs/raw/main/skillshare/v0.37.1/checksums.txt
+sha256sum -c --ignore-missing checksums.txt
+tar -xzf skillshare_0.37.1_linux_amd64.tar.gz -C ~/.local/bin skillshare
+skillshare version && skillshare init
+```
+
+To upgrade later, run `skillshare upgrade`; it fetches the new release from GitHub directly.
