@@ -67,3 +67,11 @@ skillshare version && skillshare init
 ```
 
 To upgrade later, run `skillshare upgrade`; it fetches the new release from GitHub directly.
+
+## claude-code-win
+
+Claude Code 2.1.336 on Windows x64 for a GitHub-only network, talking to a local vLLM (OpenAI API only) through a LiteLLM proxy. It uses no PowerShell and needs no admin. Components install independently: a component is reinstalled only when its file hash changes. Large files live in GitHub Releases, not in git. Claude Code, Git, ripgrep, and Python download straight from their official releases.
+
+- [README.md](claude-code-win/README.md) — install, vLLM tool-calling requirements, and per-component updates (Chinese)
+- [claude-code-win-kit](https://github.com/xiapuyang/shared-docs/releases/tag/claude-code-win-kit) — `setup.cmd`, launchers, config templates, `sources.txt`, `checksums.txt`; download only `setup.cmd` and run it
+- [litellm-win-1.108.14](https://github.com/xiapuyang/shared-docs/releases/tag/litellm-win-1.108.14) — 117 hash-pinned wheels for `litellm[proxy]==1.108.14` on CPython 3.12 Windows x64
